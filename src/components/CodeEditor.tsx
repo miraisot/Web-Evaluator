@@ -1,4 +1,20 @@
-import Editor, { type OnMount } from '@monaco-editor/react'
+import Editor, { type OnMount, type BeforeMount } from '@monaco-editor/react'
+
+// Exam lockdown: Monaco's HTML/CSS hovers include "MDN Reference" links, and
+// ctrl+click on URLs in code opens them too. Swallow every external link so the
+// student can never be taken out of the portal. (Hover links are also hidden
+// via CSS in index.css.) Registered once per page — Monaco is a singleton.
+let linkOpenerRegistered = false
+const blockExternalLinks: BeforeMount = (monaco) => {
+  if (linkOpenerRegistered) return
+  linkOpenerRegistered = true
+  // registerLinkOpener exists in the CDN build (0.55) even if older typings lack it.
+  ;(monaco.editor as unknown as {
+    registerLinkOpener?: (o: { open: (uri: { scheme: string }) => boolean }) => unknown
+  }).registerLinkOpener?.({
+    open: (uri) => uri.scheme === 'http' || uri.scheme === 'https' || uri.scheme === 'mailto',
+  })
+}
 
 const langForFile = (name: string) => {
   if (name.endsWith('.html')) return 'html'
@@ -28,6 +44,7 @@ export default function CodeEditor({
       path={file}
       value={value}
       onChange={(v) => onChange?.(v ?? '')}
+      beforeMount={blockExternalLinks}
       onMount={onMount}
       options={{
         fontSize: 13,
