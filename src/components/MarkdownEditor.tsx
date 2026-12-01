@@ -6,9 +6,10 @@ interface Props {
   onChange: (v: string) => void
   placeholder?: string
   minHeight?: number
+  allowLinks?: boolean
 }
 
-export default function MarkdownEditor({ value, onChange, placeholder, minHeight = 240 }: Props) {
+export default function MarkdownEditor({ value, onChange, placeholder, minHeight = 240, allowLinks }: Props) {
   const [tab, setTab] = useState<'write' | 'preview' | 'split'>('write')
   const ref = useRef<HTMLTextAreaElement>(null)
 
@@ -137,7 +138,7 @@ export default function MarkdownEditor({ value, onChange, placeholder, minHeight
         {(tab === 'preview' || tab === 'split') && (
           <div className="p-3 overflow-auto bg-vs-sidebar" style={{ minHeight }}>
             {value.trim()
-              ? <Markdown source={value} />
+              ? <Markdown source={value} allowLinks={allowLinks} />
               : <div className="text-xs text-vs-mute">Nothing to preview yet.</div>}
           </div>
         )}

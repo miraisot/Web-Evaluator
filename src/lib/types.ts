@@ -67,7 +67,11 @@ export interface QuizQuestion {
   negative?: number
   options: QuizOption[]   // empty for paragraph questions
 }
-export interface Quiz { questions: QuizQuestion[] }
+export interface Quiz {
+  questions: QuizQuestion[]
+  /** Contest-style quizzes: render markdown links as clickable (new tab). Default off = exam lockdown. */
+  allowLinks?: boolean
+}
 export interface QuizKeyEntry {
   correct?: string[]      // option ids (single: exactly one)
   model_answer?: string   // paragraph: shown to graders only

@@ -334,8 +334,17 @@ export default function ProjectEdit() {
                 onChange={v => setProject({ ...project, description: v })}
                 placeholder={"Answer all questions. Multiple-choice questions score only when every correct option is picked."}
                 minHeight={180}
+                allowLinks={quiz.allowLinks}
               />
             </div>
+            <label className="flex items-start gap-2 text-sm">
+              <input type="checkbox" className="mt-1" checked={!!quiz.allowLinks}
+                onChange={e => setQuiz({ ...quiz, allowLinks: e.target.checked })} />
+              <span>
+                Allow clickable links (opens in a new tab)
+                <span className="block text-xs text-vs-mute">Off by default: links show as plain text so students can't leave the exam. Turn on for contest quizzes.</span>
+              </span>
+            </label>
             {submissionCount > 0 && (
               <div className="text-xs text-amber-300">
                 {submissionCount} submission(s) exist. After saving you can re-score them.

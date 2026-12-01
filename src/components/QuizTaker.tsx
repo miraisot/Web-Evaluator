@@ -56,7 +56,7 @@ export default function QuizTaker({ title, instructions, quiz, answers, onChange
               {total} question{total === 1 ? '' : 's'} · {quizMaxPoints(quiz)} points
               {hasNegativeMarking(quiz) && <span className="text-red-300"> · negative marking on some questions</span>}
             </div>
-            {instructions.trim() && <Markdown source={instructions} />}
+            {instructions.trim() && <Markdown source={instructions} allowLinks={quiz.allowLinks} />}
           </div>
 
           {total === 0 && <div className="card text-sm text-vs-mute">This quiz has no questions yet.</div>}
@@ -80,7 +80,7 @@ export default function QuizTaker({ title, instructions, quiz, answers, onChange
                     )}
                   </span>
                 </div>
-                <Markdown source={q.prompt} className="prose-md-lg" />
+                <Markdown source={q.prompt} className="prose-md-lg" allowLinks={quiz.allowLinks} />
 
                 {q.type === 'paragraph' ? (
                   <div>
