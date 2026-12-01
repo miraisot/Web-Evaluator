@@ -42,6 +42,11 @@ export const EVENT_LABELS: Record<string, { label: string; tone: 'bad' | 'warn' 
   reentry_requested:     { label: 'Left the exam and asked to re-enter', tone: 'warn' },
   reentry_approved:      { label: 'Re-entry approved by invigilator', tone: 'warn' },
   reentry_denied:        { label: 'Re-entry denied by invigilator', tone: 'bad' },
+  admission_requested:   { label: 'Opened the exam, waiting to be allowed in', tone: 'ok' },
+  admitted:              { label: 'Marked present / allowed in by invigilator', tone: 'ok' },
+  marked_absent:         { label: 'Marked absent by invigilator', tone: 'warn' },
+  attendance_cleared:    { label: 'Attendance mark cleared by invigilator', tone: 'warn' },
+  blocked_marked_absent: { label: 'Blocked: tried to open while marked absent', tone: 'bad' },
   session_replaced:      { label: 'Session moved to a new device', tone: 'warn' },
   ip_changed:            { label: 'Network (IP) changed mid-exam', tone: 'warn' },
   session_started:       { label: 'Exam session started', tone: 'ok' },
@@ -76,6 +81,8 @@ function EventDetail({ e }: { e: ExamEventRow }) {
   } else if (e.kind === 'reentry_approved' || e.kind === 'reentry_denied') {
     if (typeof d.by === 'string' && d.by) parts.push(`by ${d.by}`)
     if (n('waited_s') != null) parts.push(`after ${n('waited_s')} s`)
+  } else if ((e.kind === 'admitted' || e.kind === 'marked_absent' || e.kind === 'attendance_cleared') && typeof d.by === 'string' && d.by) {
+    parts.push(`by ${d.by}`)
   } else if (e.kind === 'reentry_requested' && d.other_device_active === true) {
     parts.push('exam was still open on another device')
   } else if (e.kind === 'activity' && n('keys') != null) {

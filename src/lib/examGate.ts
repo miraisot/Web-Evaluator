@@ -87,6 +87,18 @@ async function attempt(assignmentId: string): Promise<GateResult> {
   return { ok: true, required: Boolean(res.required) }
 }
 
+/**
+ * Asks to be let into an exam that needs an invigilator's admission (and
+ * tells us whether we are in yet). Safe to call repeatedly.
+ * Returns: not_required | present | absent | waiting | not_open | closed |
+ * not_assigned, or null on a network error.
+ */
+export async function requestAdmission(assignmentId: string): Promise<string | null> {
+  const { data, error } = await supabase.rpc('request_exam_admission', { p_assignment: assignmentId })
+  if (error || !data) return null
+  return (data as { status?: string }).status ?? null
+}
+
 /** Status of this student's re-entry request: none | pending | approved | denied | used. */
 export async function reentryStatus(assignmentId: string): Promise<string | null> {
   const { data, error } = await supabase.rpc('exam_reentry_status', { p_assignment: assignmentId })

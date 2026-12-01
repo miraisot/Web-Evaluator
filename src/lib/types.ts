@@ -112,6 +112,8 @@ export interface Assignment {
   created_at: string
   /** Set = must be taken in Safe Exam Browser with this config (see seb_configs). */
   seb_config_id?: string | null
+  /** True = hidden until an invigilator marks the student Present (exam_attendance). */
+  require_admission?: boolean
 }
 
 export interface SebConfig {
