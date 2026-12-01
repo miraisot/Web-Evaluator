@@ -10,12 +10,87 @@ import { assessRisk, RISK_BADGE, summaryKey, type IntegritySummary, type Risk, t
 
 const GRADE_INTERVAL_MS = 5000  // 12 RPM — under Gemini free tier 15 RPM
 
-// The list never needs the student's code (`files`, most of the payload);
-// SubmissionView loads it when one submission is opened.
+// The list loads only the columns it shows. The student's code (`files`) is
+// loaded by SubmissionView when one submission is opened, and the grading
+// detail (scores, feedback) only when a course is exported to CSV.
 type Row = Omit<Submission, 'files'> & {
-  assignment: Assignment & { project: Pick<Project, 'title' | 'project_type' | 'category'> }
-  student: Profile | null
-  evaluation: Pick<Evaluation, 'total' | 'max_total' | 'graded_at' | 'scores' | 'feedback' | 'feedback_by_criterion' | 'pending_manual'> | null
+  assignment: Pick<Assignment, 'assignee_email'> & { project: Pick<Project, 'title' | 'project_type' | 'category'> }
+  student: Pick<Profile, 'email' | 'full_name' | 'uid' | 'campus' | 'semester' | 'section'> | null
+  evaluation: Pick<Evaluation, 'total' | 'max_total' | 'graded_at' | 'pending_manual'> | null
+}
+type EvaluationDetail = Pick<Evaluation, 'submission_id' | 'scores' | 'feedback' | 'feedback_by_criterion'>
+
+// Projects are NOT embedded per row: under row-level security every embedded
+// project re-runs the "assigned students may read" check (~3.6 ms a row, so
+// 1000 rows hit the API's 8 s timeout). The ~100 projects are fetched once
+// and matched here instead.
+const LIST_SELECT = 'id, assignment_id, student_id, submitted_at, auto_collected, '
+  + 'assignment:assignments(assignee_email, project_id), '
+  + 'student:profiles(email, full_name, uid, campus, semester, section), '
+  + 'evaluation:evaluations(total, max_total, graded_at, pending_manual)'
+const PAGE = 1000
+
+// One retry after a short pause: a single dropped request shouldn't fail the page.
+async function withRetry<T>(run: () => PromiseLike<{ data: T | null; error: { message: string } | null }>): Promise<T> {
+  let res = await run()
+  if (res.error) {
+    await sleep(1500)
+    res = await run()
+  }
+  if (res.error) throw new Error(res.error.message)
+  return res.data as T
+}
+
+// Every submission, pages fetched in parallel (the API returns at most 1000
+// rows per request).
+async function loadSubmissionRows(): Promise<Row[]> {
+  const [{ count, error }, projects] = await Promise.all([
+    supabase.from('submissions').select('id', { count: 'exact', head: true }),
+    withRetry(() => supabase.from('projects').select('id, title, project_type, category')),
+  ])
+  if (error) throw new Error(error.message)
+  const projectById = new Map((projects as (Row['assignment']['project'] & { id: string })[]).map(p => [p.id, p]))
+  // One spare page in case submissions arrive while loading.
+  const pages = Math.max(1, Math.ceil((count ?? 0) / PAGE) + 1)
+  const parts = await Promise.all(Array.from({ length: pages }, (_, i) => withRetry(() => supabase
+    .from('submissions')
+    .select(LIST_SELECT)
+    .order('submitted_at', { ascending: false })
+    .order('id', { ascending: true })
+    .range(i * PAGE, i * PAGE + PAGE - 1))))
+  type Raw = Omit<Row, 'evaluation' | 'assignment'> & {
+    assignment: { assignee_email: string | null; project_id: string }
+    evaluation: Row['evaluation'] | Row['evaluation'][]
+  }
+  const seen = new Set<string>()
+  const out: Row[] = []
+  for (const r of parts.flat() as unknown as Raw[]) {
+    if (seen.has(r.id)) continue
+    seen.add(r.id)
+    const p = r.assignment ? projectById.get(r.assignment.project_id) : undefined
+    out.push({
+      ...r,
+      assignment: {
+        assignee_email: r.assignment?.assignee_email ?? null,
+        project: { title: p?.title ?? '(deleted project)', project_type: p?.project_type ?? null, category: p?.category ?? null },
+      },
+      // Supabase returns 1:1 relations as an array; flatten to the single row.
+      evaluation: Array.isArray(r.evaluation) ? (r.evaluation[0] ?? null) : (r.evaluation ?? null),
+    } as Row)
+  }
+  return out
+}
+
+// Scores and feedback for the CSV export, fetched only when exporting.
+async function loadEvaluationDetails(submissionIds: string[]): Promise<Map<string, EvaluationDetail>> {
+  const out = new Map<string, EvaluationDetail>()
+  const chunks = Array.from({ length: Math.ceil(submissionIds.length / 150) }, (_, i) => submissionIds.slice(i * 150, i * 150 + 150))
+  const parts = await Promise.all(chunks.map(ids => withRetry(() => supabase
+    .from('evaluations')
+    .select('submission_id, scores, feedback, feedback_by_criterion')
+    .in('submission_id', ids))))
+  for (const e of parts.flat() as EvaluationDetail[]) out.set(e.submission_id, e)
+  return out
 }
 
 const UNASSIGNED_CAMPUS = '(no campus)'
@@ -39,7 +114,14 @@ function downloadCsv(filename: string, header: string[], rows: string[][]) {
   URL.revokeObjectURL(url)
 }
 
-function exportCourse(course: Course, rows: Row[], riskOf: (r: Row) => Risk) {
+async function exportCourse(course: Course, rows: Row[], riskOf: (r: Row) => Risk) {
+  let details: Map<string, EvaluationDetail>
+  try {
+    details = await loadEvaluationDetails(rows.filter(r => r.evaluation).map(r => r.id))
+  } catch (e) {
+    alert(`Could not load the grades for the export: ${(e as Error).message}\nTry again in a moment.`)
+    return
+  }
   const sample = rows.find(r => r.assignment.project.project_type != null)
   const rubric = rubricFor(sample?.assignment.project.project_type)
   const header = [
@@ -51,8 +133,9 @@ function exportCourse(course: Course, rows: Row[], riskOf: (r: Row) => Risk) {
   ]
   const data = rows.map(r => {
     const ev = r.evaluation
-    const scores = ev?.scores || {}
-    const fbc = ev?.feedback_by_criterion || {}
+    const detail = details.get(r.id)
+    const scores = detail?.scores || {}
+    const fbc = detail?.feedback_by_criterion || {}
     return [
       r.student?.full_name || '',
       r.student?.uid || '',
@@ -70,7 +153,7 @@ function exportCourse(course: Course, rows: Row[], riskOf: (r: Row) => Risk) {
       ev?.total != null ? String(ev.total) : '',
       ev?.max_total != null ? String(ev.max_total) : '',
       ev?.graded_at ? new Date(ev.graded_at).toISOString() : '',
-      ev?.feedback || '',
+      detail?.feedback || '',
       RISK_BADGE[riskOf(r).level].label,
       riskOf(r).level === 'clean' || riskOf(r).level === 'untracked' ? '' : riskOf(r).reasons.join(' '),
     ]
@@ -120,29 +203,23 @@ export default function Submissions() {
       .catch(e => console.warn('[submissions] integrity summary unavailable:', e))
   }, [])
 
+  // A failed load shows the error and a Retry button, never an empty list
+  // that looks like "no submissions".
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [reloadKey, setReloadKey] = useState(0)
   useEffect(() => {
-    // Paged: there are more than 1000 submissions, the API's per-request cap.
-    fetchAll(
-      (from, to) => supabase
-        .from('submissions')
-        // profiles(*) rather than a column list, so a missing optional column
-        // (e.g. uid before its migration runs) can't break the list.
-        .select('id, assignment_id, student_id, submitted_at, auto_collected, assignment:assignments(*, project:projects(title, project_type, category)), student:profiles(*), evaluation:evaluations(*)')
-        .order('submitted_at', { ascending: false })
-        .order('id', { ascending: true })
-        .range(from, to),
-    )
-      .catch(e => { console.error('[submissions] load failed:', e); return [] })
-      .then(data => {
-        const normalized = ((data as unknown as (Omit<Row, 'evaluation'> & { evaluation: Row['evaluation'] | Row['evaluation'][] })[]) || []).map(r => ({
-          ...r,
-          // Supabase returns 1:1 relations as an array; flatten to the single row.
-          evaluation: Array.isArray(r.evaluation) ? (r.evaluation[0] ?? null) : (r.evaluation ?? null),
-        })) as Row[]
-        setRows(normalized)
-        setLoading(false)
+    let cancelled = false
+    setLoading(true)
+    setLoadError(null)
+    loadSubmissionRows()
+      .then(data => { if (!cancelled) setRows(data) })
+      .catch(e => {
+        console.error('[submissions] load failed:', e)
+        if (!cancelled) setLoadError((e as Error).message || 'Unknown error')
       })
-  }, [])
+      .finally(() => { if (!cancelled) setLoading(false) })
+    return () => { cancelled = true }
+  }, [reloadKey])
 
   // Risk per submission, computed once per data load.
   const riskById = useMemo(() => {
@@ -241,7 +318,7 @@ export default function Submissions() {
             gradedBy: profile?.id ?? null,
           })
           setRows(prev => prev.map(x => x.id === r.id
-            ? { ...x, evaluation: { total: result.total, max_total: result.max_total, graded_at: new Date().toISOString(), scores: result.scores, feedback: x.evaluation?.feedback ?? '', feedback_by_criterion: result.feedback_by_criterion, pending_manual: result.pending_manual ?? 0 } }
+            ? { ...x, evaluation: { total: result.total, max_total: result.max_total, graded_at: new Date().toISOString(), pending_manual: result.pending_manual ?? 0 } }
             : x))
           done += 1
           break
@@ -404,6 +481,13 @@ export default function Submissions() {
         </div>
       )}
       {loading ? <div className="text-vs-mute">Loading…</div> :
+        loadError ? (
+          <div className="card border-red-500/50 space-y-2">
+            <div className="text-red-400 text-sm">Could not load submissions: {loadError}</div>
+            <div className="text-xs text-vs-mute">Your submissions are safe; only this page failed to load. Check your connection and retry.</div>
+            <button className="btn text-sm" onClick={() => setReloadKey(k => k + 1)}>Retry</button>
+          </div>
+        ) :
         filtered.length === 0 ? <div className="text-vs-mute">No submissions{q ? ' match.' : ' yet.'}</div> :
         <div className="space-y-10">
           {grouped.map(([campus, cats]) => {
@@ -429,7 +513,7 @@ export default function Submissions() {
                         <span className="opacity-60">·</span>
                         <span>{items.length}</span>
                         <button
-                          onClick={() => exportCourse(course, items, riskOf)}
+                          onClick={() => void exportCourse(course, items, riskOf)}
                           className="ml-auto px-2 py-0.5 rounded border border-vs-border normal-case tracking-normal text-vs-mute hover:text-vs-text"
                           title={`Download ${course} rows as CSV`}
                         >
