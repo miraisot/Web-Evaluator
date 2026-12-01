@@ -63,3 +63,10 @@ input, select, textarea, button { font-family: inherit; }
 .prose-md-lg th, .prose-md-lg td { @apply border border-vs-border px-3 py-2 text-left; }
 .prose-md-lg th          { @apply bg-vs-panel text-white; }
 .prose-md-lg strong      { @apply font-semibold text-white; }
+
+/* Exam lockdown: hide external links (e.g. "MDN Reference") in Monaco hover
+   tooltips. Monaco renders them as <a data-href="https://…">. */
+.monaco-hover a[data-href^="http"],
+.monaco-hover a[href^="http"] { display: none !important; }
+.monaco-hover p:has(> a[data-href^="http"]:only-child),
+.monaco-hover p:has(> a[href^="http"]:only-child) { display: none !important; }

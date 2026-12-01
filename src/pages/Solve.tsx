@@ -95,6 +95,11 @@ export default function Solve() {
   const [assetsCollapsed, setAssetsCollapsed] = useState(false)
   const [referenceOpen, setReferenceOpen] = useState(false)   // fullscreen reader
   const [expectedOpen, setExpectedOpen] = useState(false)
+  const [expectedZoom, setExpectedZoom] = useState(1)   // 1 = natural size, capped to modal width
+  const [expectedNatW, setExpectedNatW] = useState(0)
+  const zoomExpected = (dir: 1 | -1 | 0) =>
+    setExpectedZoom(z => dir === 0 ? 1 : Math.min(4, Math.max(0.25, Math.round((z + dir * 0.25) * 100) / 100)))
+  useEffect(() => { if (expectedOpen) setExpectedZoom(1) }, [expectedOpen])
   const [autoSubmitted, setAutoSubmitted] = useState<null | 'ok' | 'fail'>(null)
   // Safe Exam Browser gate: why the exam session couldn't be opened, whether
   // one is open, and why it ended if the server ended it mid-exam.
@@ -399,6 +404,11 @@ export default function Solve() {
   useEffect(() => {
     if (!problemOpen && !previewFull && !expectedOpen && !referenceOpen) return
     const onKey = (e: KeyboardEvent) => {
+      if (expectedOpen && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (e.key === '+' || e.key === '=') { e.preventDefault(); zoomExpected(1); return }
+        if (e.key === '-' || e.key === '_') { e.preventDefault(); zoomExpected(-1); return }
+        if (e.key === '0') { e.preventDefault(); zoomExpected(0); return }
+      }
       if (e.key !== 'Escape') return
       if (expectedOpen) setExpectedOpen(false)
       else if (referenceOpen) setReferenceOpen(false)
@@ -987,8 +997,6 @@ export default function Solve() {
                                       title={`Click to copy: ${a.name}`}
                                       onClick={() => navigator.clipboard.writeText(a.name)}
                                     >{label}</button>
-                                    <a href={a.public_url} target="_blank" rel="noreferrer"
-                                      className="opacity-0 group-hover:opacity-100 text-vs-accent">↗</a>
                                   </li>
                                 )
                               })}
@@ -1123,12 +1131,25 @@ export default function Solve() {
                 <h2 className="font-semibold text-vs-text">{assignment.project.title}</h2>
               </div>
               <div className="flex items-center gap-3">
-                <a
-                  className="text-xs text-vs-accent hover:underline"
-                  href={assignment.project.expected_output_url}
-                  target="_blank"
-                  rel="noreferrer"
-                >Open in new tab ↗</a>
+                <div className="flex items-center gap-1 border border-vs-border rounded">
+                  <button
+                    className="px-2 py-1 text-vs-text hover:bg-vs-panel disabled:opacity-40"
+                    title="Zoom out (-)"
+                    disabled={expectedZoom <= 0.25}
+                    onClick={() => zoomExpected(-1)}
+                  >−</button>
+                  <button
+                    className="px-2 py-1 text-xs text-vs-text hover:bg-vs-panel min-w-[3.5rem]"
+                    title="Reset to fit (0)"
+                    onClick={() => zoomExpected(0)}
+                  >{Math.round(expectedZoom * 100)}%</button>
+                  <button
+                    className="px-2 py-1 text-vs-text hover:bg-vs-panel disabled:opacity-40"
+                    title="Zoom in (+)"
+                    disabled={expectedZoom >= 4}
+                    onClick={() => zoomExpected(1)}
+                  >+</button>
+                </div>
                 <span className="text-xs text-vs-mute">Esc to close</span>
                 <button
                   className="btn-ghost"
@@ -1136,11 +1157,19 @@ export default function Solve() {
                 >Close ✕</button>
               </div>
             </header>
-            <div className="overflow-auto p-4 flex items-start justify-center bg-vs-bg">
+            <div className="overflow-auto p-4 bg-vs-bg">
               <img
                 src={assignment.project.expected_output_url}
                 alt="Expected output"
-                className="max-w-full h-auto rounded"
+                draggable={false}
+                className="block mx-auto h-auto rounded"
+                onLoad={e => setExpectedNatW(e.currentTarget.naturalWidth)}
+                style={{
+                  width: expectedNatW
+                    ? `calc(min(${expectedNatW}px, 100%) * ${expectedZoom})`
+                    : `${expectedZoom * 100}%`,
+                  maxWidth: 'none',
+                }}
               />
             </div>
           </div>

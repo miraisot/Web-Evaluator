@@ -193,7 +193,7 @@ export default function QuizReview({ submissionId, projectId, answers, evaluatio
                 <span>/ {q.points}</span>
               </label>
             </div>
-            <Markdown source={q.prompt} />
+            <Markdown source={q.prompt} allowLinks={quiz?.allowLinks} />
 
             {q.type === 'paragraph' ? (
               <div className="grid md:grid-cols-2 gap-3">

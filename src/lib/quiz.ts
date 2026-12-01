@@ -16,7 +16,10 @@ export function emptyQuiz(): Quiz {
 }
 
 export function normalizeQuiz(q: Quiz | null | undefined): Quiz {
-  return { questions: Array.isArray(q?.questions) ? q!.questions : [] }
+  return {
+    questions: Array.isArray(q?.questions) ? q!.questions : [],
+    ...(q?.allowLinks ? { allowLinks: true } : {}),
+  }
 }
 
 export function newQuestion(type: QuizQuestionType): QuizQuestion {

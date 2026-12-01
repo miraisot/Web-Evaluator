@@ -175,7 +175,7 @@ The Solve screen looks like a mini VS Code: **file tree + Monaco code editor + l
 
 ### D3. Reference documentation
 
-Docs (cheat sheets, API notes) attached by the admin appear in the Solve sidebar under **Reference / documentation**. Sites like react.dev, MDN, W3Schools, Stack Overflow, GitHub and any AI tool are blocked on purpose.
+Docs (cheat sheets, API notes) attached by the admin appear in the Solve sidebar under **Reference / documentation**. Sites like react.dev, W3Schools, Stack Overflow, GitHub and any AI tool are blocked on purpose.
 
 ### D4. Practice before the real exam
 
