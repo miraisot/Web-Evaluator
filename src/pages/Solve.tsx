@@ -11,7 +11,7 @@ import QuizTaker from '../components/QuizTaker'
 import { isAnswered, normalizeQuiz } from '../lib/quiz'
 import { gradeSubmission } from '../lib/aiGrade'
 import { exitExam, inSafeExamBrowser } from '../lib/seb'
-import { examHeartbeat, openExamSession, reentryStatus } from '../lib/examGate'
+import { examHeartbeat, openExamSession, reentryStatus, requestAdmission } from '../lib/examGate'
 import { GATE_MESSAGES, type GateFailure } from '../lib/examSession'
 import { startExamTracker, type ExamTracker } from '../lib/examTracker'
 import type { Assignment, FileMap, Project, ProjectAsset, ProjectType } from '../lib/types'
@@ -190,8 +190,27 @@ export default function Solve() {
         return
       }
 
-      const sebExamOpen = Boolean(row.seb_config_id)
-        && Date.now() >= startsMs && Date.now() <= new Date(row.ends_at).getTime()
+      const windowOpen = Date.now() >= startsMs && Date.now() <= new Date(row.ends_at).getTime()
+      // Invigilator admission: the exam stays hidden until the student is
+      // marked Present on the attendance sheet (checked by the database too).
+      if (row.require_admission && windowOpen) {
+        const st = await requestAdmission(row.id)
+        if (st === 'waiting' || st === 'absent') {
+          setGateError(st === 'absent' ? 'marked_absent' : 'awaiting_admission'); setLoading(false); return
+        }
+        if (st === null) { setGateError('error'); setLoading(false); return }
+        if (st === 'present' && !row.project && !row.seb_config_id) {
+          // Re-read now that admission unlocks the problem.
+          const { data: again, error: againErr } = await supabase
+            .from('assignments')
+            .select('*, project:projects(*)')
+            .eq('id', assignmentId)
+            .maybeSingle()
+          if (againErr) { setErr(againErr.message); setLoading(false); return }
+          if (again) row = again as unknown as AssignmentRow
+        }
+      }
+      const sebExamOpen = Boolean(row.seb_config_id) && windowOpen
       if (sebExamOpen) {
         const gate = await openExamSession(row.id)
         if (!gate.ok) {
@@ -371,6 +390,24 @@ export default function Solve() {
       } else if (st === 'denied') {
         setGateError('reentry_denied')
       }
+    }
+    const t = setInterval(check, 4000)
+    return () => { stopped = true; clearInterval(t) }
+  }, [gateError, assignmentId])
+
+  // Waiting to be let in (or marked absent): poll; once marked Present, reload
+  // so the problem loads.
+  useEffect(() => {
+    if ((gateError !== 'awaiting_admission' && gateError !== 'marked_absent') || !assignmentId) return
+    let stopped = false
+    const check = async () => {
+      const st = await requestAdmission(assignmentId)
+      if (stopped || st === null) return
+      if (st === 'present') {
+        try { sessionStorage.removeItem(`web-eval:exam-nonce-redirect:${assignmentId}`) } catch { /* ok */ }
+        window.location.reload()
+      } else if (st === 'absent') setGateError('marked_absent')
+      else if (st === 'waiting') setGateError('awaiting_admission')
     }
     const t = setInterval(check, 4000)
     return () => { stopped = true; clearInterval(t) }
@@ -689,15 +726,17 @@ export default function Solve() {
     return (
       <div className="min-h-screen grid place-items-center p-6">
         <div className="card max-w-lg text-center space-y-4">
-          <div className="text-4xl">{gateError === 'needs_approval' ? '✋' : '🔒'}</div>
+          <div className="text-4xl">{gateError === 'needs_approval' || gateError === 'awaiting_admission' ? '✋' : '🔒'}</div>
           <h1 className="text-lg font-semibold">
-            {gateError === 'needs_approval' ? 'Waiting for the invigilator'
+            {gateError === 'needs_approval' || gateError === 'awaiting_admission' ? 'Waiting for the invigilator'
               : gateError === 'reentry_denied' ? 'Re-entry not approved'
+              : gateError === 'marked_absent' ? 'Marked absent'
+              : gateError === 'error' ? 'Could not open the exam'
               : 'Safe Exam Browser required'}
           </h1>
           <p className="text-sm text-vs-mute">{GATE_MESSAGES[gateError]}</p>
-          {gateError === 'needs_approval' && (
-            <p className="text-xs text-vs-mute animate-pulse">Checking for approval…</p>
+          {(gateError === 'needs_approval' || gateError === 'awaiting_admission' || gateError === 'marked_absent') && (
+            <p className="text-xs text-vs-mute animate-pulse">Checking with the invigilator…</p>
           )}
           <div className="flex justify-center gap-2">
             <button className="btn" onClick={() => {

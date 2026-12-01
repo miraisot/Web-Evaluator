@@ -63,6 +63,9 @@ export default function Assignments() {
   const [sebConfigs, setSebConfigs] = useState<SebConfig[]>([])
   const [sebConfigId, setSebConfigId] = useState('')
   const [bulkSeb, setBulkSeb] = useState<string>('keep')
+  // Invigilator must mark the student Present before the exam opens.
+  const [requireAdmission, setRequireAdmission] = useState(false)
+  const [bulkAdmission, setBulkAdmission] = useState<'keep' | 'on' | 'off'>('keep')
 
   async function load() {
     const [{ data: p }, a, { data: sc }] = await Promise.all([
@@ -124,8 +127,8 @@ export default function Assignments() {
     // Re-saving an existing assignment only moves its times, in place. Never
     // delete and re-insert: deleting an assignment also deletes the students'
     // drafts and submissions for it.
-    // Re-saving also applies the Safe Exam Browser choice.
-    const times = { starts_at: startsISO, ends_at: endsISO, seb_config_id: sebConfigId || null }
+    // Re-saving also applies the Safe Exam Browser and admission choices.
+    const times = { starts_at: startsISO, ends_at: endsISO, seb_config_id: sebConfigId || null, require_admission: requireAdmission }
     // Roster mode is just "fill emails from the roster, then run the
     // per-email flow" — keeps RLS and the student view unchanged.
     let effectiveEmails = emails
@@ -251,13 +254,17 @@ export default function Assignments() {
     const endsISO = new Date(bulkEnds).toISOString()
     if (new Date(endsISO) <= new Date(startsISO)) return alert('End must be after start')
     const ids = [...selected]
-    const patch: Record<string, string | null> = { starts_at: startsISO, ends_at: endsISO }
+    const patch: Record<string, string | boolean | null> = { starts_at: startsISO, ends_at: endsISO }
     let sebNote = ''
     if (bulkSeb !== 'keep') {
       patch.seb_config_id = bulkSeb === 'none' ? null : bulkSeb
       sebNote = bulkSeb === 'none'
         ? '\nSafe Exam Browser: not required'
         : `\nSafe Exam Browser: required (${sebConfigs.find(c => c.id === bulkSeb)?.name})`
+    }
+    if (bulkAdmission !== 'keep') {
+      patch.require_admission = bulkAdmission === 'on'
+      sebNote += `\nInvigilator must allow entry: ${bulkAdmission === 'on' ? 'yes' : 'no'}`
     }
     if (!confirm(`Change ${ids.length} assignment(s) to ${prettyLocal(bulkStarts)} → ${prettyLocal(bulkEnds)}?${sebNote}`)) return
     setBulkBusy(true)
@@ -406,6 +413,16 @@ export default function Assignments() {
             Required = the exam opens only in Safe Exam Browser started with that .seb file. Add configs under <b>Exam security</b>.
           </div>
         </div>
+        <div>
+          <label className="flex items-center gap-2 text-sm">
+            <input type="checkbox" checked={requireAdmission} onChange={e => setRequireAdmission(e.target.checked)} />
+            Invigilator must allow entry
+          </label>
+          <div className="text-[11px] text-vs-mute mt-1">
+            The exam stays locked until the invigilator marks the student <b>Present</b> on the attendance sheet
+            (<b>Exam security</b>). Stops students taking it from outside the room.
+          </div>
+        </div>
         <button className="btn w-full" disabled={busy}>{busy ? '…' : 'Assign'}</button>
       </form>
 
@@ -457,6 +474,14 @@ export default function Assignments() {
                 {sebConfigs.map(c => <option key={c.id} value={c.id}>Required: {c.name}</option>)}
               </select>
             </div>
+            <div>
+              <label className="label">Invigilator allows entry</label>
+              <select className="input" value={bulkAdmission} onChange={e => setBulkAdmission(e.target.value as 'keep' | 'on' | 'off')}>
+                <option value="keep">Keep as is</option>
+                <option value="on">Required</option>
+                <option value="off">Not required</option>
+              </select>
+            </div>
             <button className="btn" onClick={applyBulk} disabled={bulkBusy}>{bulkBusy ? '…' : 'Apply'}</button>
             <button className="btn-ghost" onClick={clearSelection} disabled={bulkBusy}>Clear</button>
             <div className="w-full text-[11px] text-vs-mute">
@@ -499,6 +524,10 @@ export default function Assignments() {
                           {a.seb_config_id && (
                             <span className="ml-2 px-1.5 py-0.5 rounded text-[10px] uppercase tracking-wide bg-amber-900/40 text-amber-200"
                               title={sebConfigs.find(c => c.id === a.seb_config_id)?.name}>SEB</span>
+                          )}
+                          {a.require_admission && (
+                            <span className="ml-2 px-1.5 py-0.5 rounded text-[10px] uppercase tracking-wide bg-sky-900/40 text-sky-200"
+                              title="Invigilator must mark the student Present before the exam opens">Allow</span>
                           )}
                         </div>
                         <div className="text-xs text-vs-mute">

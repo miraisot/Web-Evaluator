@@ -74,6 +74,7 @@ export async function readSebKeys(): Promise<{ url: string; configKey: string; b
 
 export type GateFailure =
   | 'no_seb' | 'wrong_config' | 'wrong_browser' | 'wrong_network' | 'active_elsewhere' | 'needs_approval' | 'reentry_denied'
+  | 'awaiting_admission' | 'marked_absent'
   | 'not_open' | 'closed' | 'already_submitted' | 'not_assigned' | 'bad_challenge' | 'error'
 
 export const GATE_MESSAGES: Record<GateFailure, string> = {
@@ -89,5 +90,7 @@ export const GATE_MESSAGES: Record<GateFailure, string> = {
   bad_challenge: 'The exam check timed out. Press Reload to try again.',
   needs_approval: 'You left the exam, so an invigilator has to let you back in. Raise your hand and stay on this screen: it continues by itself once they approve.',
   reentry_denied: 'The invigilator did not approve re-entry. Raise your hand to speak to them.',
+  awaiting_admission: 'Your invigilator has to allow you into this exam. Stay on this screen: it continues by itself once they mark you present.',
+  marked_absent: 'You are marked absent for this exam, so it cannot be opened here. If you are in the exam room, raise your hand and ask the invigilator to allow you in. This attempt has been recorded.',
   error: 'Could not start the exam session. Press Reload to try again, or ask your invigilator.',
 }
