@@ -66,6 +66,14 @@ export interface QuizQuestion {
   /** Marks taken off for a wrong answer (choice questions only). 0/absent = none. Unanswered never loses marks. */
   negative?: number
   options: QuizOption[]   // empty for paragraph questions
+  /**
+   * Paragraph questions only. 'code' shows a code editor instead of a text
+   * box. Still type 'paragraph' everywhere else, so the database grader and
+   * the AI grader treat it exactly like a paragraph answer.
+   */
+  format?: 'code'
+  /** Editor language for code questions: 'javascript' | 'html' | 'css' | 'json' | 'plaintext'… */
+  language?: string
 }
 export interface Quiz {
   questions: QuizQuestion[]
@@ -114,6 +122,11 @@ export interface Assignment {
   seb_config_id?: string | null
   /** True = hidden until an invigilator marks the student Present (exam_attendance). */
   require_admission?: boolean
+  /**
+   * True = students can see their marks on the results page. Absent until
+   * supabase/migration_results_release.sql has run; absent counts as hidden.
+   */
+  results_released?: boolean
 }
 
 export interface SebConfig {

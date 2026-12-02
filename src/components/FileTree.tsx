@@ -5,7 +5,7 @@ import { buildTree, type TreeFolder } from '../lib/fileTree'
 // Folders collapse on click; the add/delete actions appear on hover only
 // when their handlers are given, so leaving them out makes it read-only.
 export default function FileTree({
-  files, folders = [], active, onOpen, onAddFile, onAddFolder, onDeleteFile, onDeleteFolder,
+  files, folders = [], active, onOpen, onAddFile, onAddFolder, onDeleteFile, onDeleteFolder, onRenameFile,
 }: {
   files: string[]
   folders?: string[]
@@ -15,6 +15,7 @@ export default function FileTree({
   onAddFolder?: (dir: string) => void
   onDeleteFile?: (path: string) => void
   onDeleteFolder?: (dir: string) => void
+  onRenameFile?: (path: string) => void
 }) {
   const root = useMemo(() => buildTree(files, folders), [files, folders])
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
@@ -68,6 +69,13 @@ export default function FileTree({
             onClick={() => onOpen(path)}
             title={path}
           >{path.slice(path.lastIndexOf('/') + 1)}</button>
+          {onRenameFile && (
+            <button
+              onClick={() => onRenameFile(path)}
+              className="shrink-0 opacity-0 group-hover:opacity-100 focus:opacity-100 text-xs text-vs-mute hover:text-vs-text px-1"
+              title={`Rename ${path}`}
+            >✎</button>
+          )}
           {onDeleteFile && (
             <button
               onClick={() => onDeleteFile(path)}

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { supabase } from '../lib/supabase'
 import type { Evaluation, FileMap, Quiz, QuizKey } from '../lib/types'
-import { autoScore, decodeChoice, negativeMarks, normalizeQuiz, quizMaxPoints, QUESTION_TYPE_LABEL } from '../lib/quiz'
+import { autoScore, decodeChoice, isCodeQuestion, negativeMarks, normalizeQuiz, questionKind, quizMaxPoints, QUESTION_KIND_LABEL } from '../lib/quiz'
 import Markdown from './Markdown'
 import { AI_MARK_KEY, aiGradedIds, gradeSubmission } from '../lib/aiGrade'
 
@@ -161,7 +161,7 @@ export default function QuizReview({ submissionId, projectId, answers, evaluatio
           <div key={q.id} className="card space-y-3">
             <div className="flex flex-wrap items-center gap-2 text-xs text-vs-mute">
               <span className="font-semibold text-vs-text text-sm">Q{i + 1}.</span>
-              <span>{QUESTION_TYPE_LABEL[q.type]}</span>
+              <span>{QUESTION_KIND_LABEL[questionKind(q)]}{isCodeQuestion(q) && q.language ? ` · ${q.language}` : ""}</span>
               {q.type === 'paragraph' && aiIds.has(q.id) && (
                 <span
                   className="rounded border border-sky-700 bg-sky-900/30 px-1.5 py-px text-[10px] text-sky-200"
@@ -199,13 +199,13 @@ export default function QuizReview({ submissionId, projectId, answers, evaluatio
               <div className="grid md:grid-cols-2 gap-3">
                 <div>
                   <div className="label">Student answer</div>
-                  <div className="bg-vs-bg border border-vs-border rounded p-3 text-sm whitespace-pre-wrap break-words min-h-[4rem]">
+                  <div className={`bg-vs-bg border border-vs-border rounded p-3 whitespace-pre-wrap break-words min-h-[4rem] ${isCodeQuestion(q) ? "font-mono text-xs overflow-x-auto" : "text-sm"}`}>
                     {text.trim() ? text : <span className="text-vs-mute italic">No answer</span>}
                   </div>
                 </div>
                 <div>
                   <div className="label">Model answer / notes</div>
-                  <div className="bg-vs-bg border border-vs-border rounded p-3 text-sm whitespace-pre-wrap break-words min-h-[4rem] text-vs-mute">
+                  <div className={`bg-vs-bg border border-vs-border rounded p-3 whitespace-pre-wrap break-words min-h-[4rem] text-vs-mute ${isCodeQuestion(q) ? "font-mono text-xs overflow-x-auto" : "text-sm"}`}>
                     {key[q.id]?.model_answer?.trim() || '—'}
                   </div>
                 </div>

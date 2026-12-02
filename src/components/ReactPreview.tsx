@@ -15,16 +15,35 @@ import type { FileMap, ProjectAsset } from '../lib/types'
  * hasn't created (entrypoint, index.html, package.json) is auto-filled by the
  * Sandpack "react" template, so a bare `App.jsx` works out of the box.
  */
+// Always available: the template's own runtime.
+const ALWAYS_APPROVED = ['react', 'react-dom', 'react-router', 'react-router-dom']
+
+function depNames(pkgJson: string | undefined): string[] | null {
+  if (pkgJson == null) return []
+  try {
+    const p = JSON.parse(pkgJson)
+    return [...Object.keys(p?.dependencies || {}), ...Object.keys(p?.devDependencies || {})]
+  } catch { return null }
+}
+
 export default function ReactPreview({
   files,
   assets,
+  approvedFrom,
 }: {
   files: FileMap
   assets: ProjectAsset[]
+  /**
+   * The project's starter files. When given, the preview installs only the
+   * packages listed in the starter package.json (the approved list, set by
+   * faculty) plus React. Packages a student adds are left out of the preview
+   * only; the student's own package.json is never changed.
+   */
+  approvedFrom?: FileMap
 }) {
   // Sandpack wants leading-slash paths. Also replace any asset-path references
   // in CSS/JS with their public URL so students can `import logo from 'images/logo.png'`.
-  const { sandpackFiles, entry } = useMemo(() => {
+  const { sandpackFiles, entry, blocked } = useMemo(() => {
     const assetMap = new Map(assets.map(a => [a.name, a.public_url]))
     const out: Record<string, string> = {}
     for (const [name, code] of Object.entries(files)) {
@@ -71,8 +90,29 @@ export default function ReactPreview({
       out['/index.js'] = defaultEntry(out)
       entry = '/index.js'
     }
-    return { sandpackFiles: out, entry }
-  }, [files, assets])
+
+    // Approved packages: drop dependencies the starter package.json doesn't
+    // list, in the preview's copy only.
+    let blocked: string[] = []
+    if (approvedFrom && out['/package.json'] != null) {
+      const approved = new Set([...ALWAYS_APPROVED, ...(depNames(approvedFrom['package.json']) || [])])
+      try {
+        const pkg = JSON.parse(out['/package.json'])
+        for (const field of ['dependencies', 'devDependencies'] as const) {
+          const deps = pkg?.[field]
+          if (!deps || typeof deps !== 'object') continue
+          for (const name of Object.keys(deps)) {
+            if (!approved.has(name)) { blocked.push(name); delete deps[name] }
+          }
+        }
+        if (blocked.length) out['/package.json'] = JSON.stringify(pkg, null, 2)
+      } catch {
+        // Invalid JSON: leave it for Sandpack to report in the preview.
+      }
+      blocked = [...new Set(blocked)]
+    }
+    return { sandpackFiles: out, entry, blocked }
+  }, [files, assets, approvedFrom])
 
   // Must keep a stable identity: Sandpack re-derives its whole file state
   // whenever `customSetup` changes, and Solve re-renders every second for
@@ -104,6 +144,12 @@ export default function ReactPreview({
     >
       <StartWhenMounted />
       <div ref={wrapperRef} className="w-full h-full flex flex-col bg-white">
+        {blocked.length > 0 && (
+          <div className="shrink-0 px-3 py-1.5 text-xs bg-amber-100 text-amber-900 border-b border-amber-300">
+            Not on this exam's approved package list, so not installed: <b>{blocked.join(', ')}</b>.
+            Ask your teacher if you need it.
+          </div>
+        )}
         <div className="flex-1 min-h-0 relative">
           <SandpackPreview
             showNavigator

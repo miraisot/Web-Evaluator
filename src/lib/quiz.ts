@@ -4,7 +4,7 @@ import type { FileMap, Quiz, QuizKey, QuizQuestion, QuizQuestionType } from './t
 // the same drafts / autosave / submission / auto-collect pipeline as code:
 //   single    -> "<optionId>"
 //   multiple  -> "<optionId>,<optionId>"   (sorted, no spaces)
-//   paragraph -> the text itself
+//   paragraph -> the text itself (also "code" questions: paragraph + format 'code')
 // supabase/migration_quiz.sql grades with the same encoding.
 
 export function newId(prefix = ''): string {
@@ -122,4 +122,35 @@ export const QUESTION_TYPE_LABEL: Record<QuizQuestionType, string> = {
   single: 'Single choice',
   multiple: 'Multiple choice',
   paragraph: 'Paragraph',
+}
+
+// "Code" questions are paragraph questions with format: 'code' (see types.ts),
+// so the server stores and grades them exactly like paragraph answers.
+export type QuestionKind = QuizQuestionType | 'code'
+export const QUESTION_KINDS: QuestionKind[] = ['single', 'multiple', 'paragraph', 'code']
+export const QUESTION_KIND_LABEL: Record<QuestionKind, string> = { ...QUESTION_TYPE_LABEL, code: 'Code' }
+
+export const isCodeQuestion = (q: QuizQuestion) => q.type === 'paragraph' && q.format === 'code'
+export const questionKind = (q: QuizQuestion): QuestionKind => (isCodeQuestion(q) ? 'code' : q.type)
+
+export const CODE_LANGUAGES: { id: string; label: string }[] = [
+  { id: 'javascript', label: 'JavaScript / JSX' },
+  { id: 'html', label: 'HTML' },
+  { id: 'css', label: 'CSS' },
+  { id: 'json', label: 'JSON' },
+  { id: 'python', label: 'Python' },
+  { id: 'java', label: 'Java' },
+  { id: 'sql', label: 'SQL' },
+  { id: 'plaintext', label: 'Plain text' },
+]
+
+/** File extension for a code answer's editor model (makes JSX parse in JS). */
+export function codeAnswerPath(q: QuizQuestion): string {
+  const ext: Record<string, string> = { javascript: 'jsx', html: 'html', css: 'css', json: 'json', python: 'py', java: 'java', sql: 'sql' }
+  return `quiz-answer/${q.id}.${ext[q.language || 'javascript'] ?? 'txt'}`
+}
+
+export function newQuestionOfKind(kind: QuestionKind): QuizQuestion {
+  if (kind === 'code') return { ...newQuestion('paragraph'), format: 'code', language: 'javascript' }
+  return newQuestion(kind)
 }

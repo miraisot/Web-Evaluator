@@ -279,6 +279,35 @@ export default function Assignments() {
     load()
   }
 
+  // Release / hide marks for the selected assignments. Writes only the
+  // results_released flag: times, exam settings, drafts, submissions and
+  // grades are untouched.
+  async function setResultsReleased(on: boolean) {
+    const ids = [...selected]
+    if (!ids.length) return
+    const msg = on
+      ? `Release results for ${ids.length} assignment(s)? Students will see their marks and feedback (never the answer key). Check AI-graded marks first.`
+      : `Hide results for ${ids.length} assignment(s)? Students will no longer see their marks.`
+    if (!confirm(msg)) return
+    setBulkBusy(true)
+    for (let i = 0; i < ids.length; i += 100) {
+      const { error } = await supabase.from('assignments')
+        .update({ results_released: on }).in('id', ids.slice(i, i + 100))
+      if (error) {
+        setBulkBusy(false)
+        load()
+        const missing = /results_released/.test(error.message)
+        return alert(missing
+          ? 'The database does not have the results setting yet. Run supabase/migration_results_release.sql once (it only adds one column), then try again.'
+          : `Stopped after ${i} of ${ids.length}: ${error.message}`)
+      }
+    }
+    setBulkBusy(false)
+    alert(`${on ? 'Released' : 'Hid'} results for ${ids.length} assignment(s).`)
+    clearSelection()
+    load()
+  }
+
   return (
     <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
       <form onSubmit={create} className="card space-y-3 h-fit">
@@ -487,6 +516,12 @@ export default function Assignments() {
             <div className="w-full text-[11px] text-vs-mute">
               Updates the selected assignments in place. Students' drafts and submissions are kept.
             </div>
+            <div className="w-full flex flex-wrap items-center gap-2 border-t border-vs-border pt-3">
+              <span className="text-sm">Results:</span>
+              <button className="btn" onClick={() => setResultsReleased(true)} disabled={bulkBusy}>Release results</button>
+              <button className="btn-ghost" onClick={() => setResultsReleased(false)} disabled={bulkBusy}>Hide results</button>
+              <span className="text-[11px] text-vs-mute">Only changes whether students can see their marks. Times and grades are not changed.</span>
+            </div>
           </div>
         )}
 
@@ -528,6 +563,10 @@ export default function Assignments() {
                           {a.require_admission && (
                             <span className="ml-2 px-1.5 py-0.5 rounded text-[10px] uppercase tracking-wide bg-sky-900/40 text-sky-200"
                               title="Invigilator must mark the student Present before the exam opens">Allow</span>
+                          )}
+                          {a.results_released && (
+                            <span className="ml-2 px-1.5 py-0.5 rounded text-[10px] uppercase tracking-wide bg-emerald-900/40 text-emerald-200"
+                              title="Students can see their marks for this assignment">Results out</span>
                           )}
                         </div>
                         <div className="text-xs text-vs-mute">
