@@ -5,6 +5,7 @@ import Login from './pages/Login'
 import ResetPassword from './pages/ResetPassword'
 import Home from './pages/Home'
 import Solve from './pages/Solve'
+import Results from './pages/Results'
 import ExamDone from './pages/ExamDone'
 import AdminLayout from './pages/admin/AdminLayout'
 import Projects from './pages/admin/Projects'
@@ -51,6 +52,7 @@ export default function App() {
         <Route path="/exam/done" element={<ExamDone />} />
         <Route path="/" element={<Protected><Home /></Protected>} />
         <Route path="/solve/:assignmentId" element={<Protected><Solve /></Protected>} />
+        <Route path="/results/:assignmentId" element={<Protected><Results /></Protected>} />
         <Route path="/admin" element={<Protected admin><AdminLayout /></Protected>}>
           <Route index element={<Navigate to="projects" replace />} />
           <Route path="projects" element={<Projects />} />

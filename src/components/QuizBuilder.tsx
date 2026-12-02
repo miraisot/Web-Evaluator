@@ -1,5 +1,8 @@
-import type { Quiz, QuizKey, QuizQuestion, QuizQuestionType } from '../lib/types'
-import { newId, newQuestion, quizMaxPoints, QUESTION_TYPE_LABEL } from '../lib/quiz'
+import type { Quiz, QuizKey, QuizQuestion } from '../lib/types'
+import {
+  CODE_LANGUAGES, isCodeQuestion, newId, newQuestion, newQuestionOfKind, questionKind, quizMaxPoints,
+  QUESTION_KIND_LABEL, QUESTION_KINDS, type QuestionKind,
+} from '../lib/quiz'
 import MarkdownEditor from './MarkdownEditor'
 
 interface Props {
@@ -7,8 +10,6 @@ interface Props {
   answerKey: QuizKey
   onChange: (quiz: Quiz, key: QuizKey) => void
 }
-
-const TYPES: QuizQuestionType[] = ['single', 'multiple', 'paragraph']
 
 // Admin editor for quiz questions + their answer key. Pure UI: the parent
 // owns the state and saves it (questions -> projects.quiz, key -> quiz_answer_keys).
@@ -21,8 +22,8 @@ export default function QuizBuilder({ quiz, answerKey, onChange }: Props) {
   function patch(id: string, p: Partial<QuizQuestion>) {
     setQuestions(qs.map(q => (q.id === id ? { ...q, ...p } : q)))
   }
-  function add(type: QuizQuestionType) {
-    setQuestions([...qs, newQuestion(type)])
+  function add(kind: QuestionKind) {
+    setQuestions([...qs, newQuestionOfKind(kind)])
   }
   function remove(id: string) {
     if (!confirm('Delete this question?')) return
@@ -52,19 +53,29 @@ export default function QuizBuilder({ quiz, answerKey, onChange }: Props) {
     ;[next[i], next[j]] = [next[j], next[i]]
     setQuestions(next)
   }
-  function changeType(q: QuizQuestion, type: QuizQuestionType) {
-    if (type === q.type) return
+  function changeType(q: QuizQuestion, kind: QuestionKind) {
+    if (kind === questionKind(q)) return
     const key = { ...answerKey }
-    if (type === 'paragraph') {
-      delete key[q.id]
-      setQuestions(qs.map(x => (x.id === q.id ? { ...x, type, options: [], negative: undefined } : x)), key)
+    if (kind === 'paragraph' || kind === 'code') {
+      // Paragraph <-> code keeps the model answer; choice -> text drops the key.
+      if (q.type !== 'paragraph') delete key[q.id]
+      const code = kind === 'code'
+      setQuestions(qs.map(x => (x.id === q.id ? {
+        ...x,
+        type: 'paragraph' as const,
+        options: [],
+        negative: undefined,
+        format: code ? 'code' as const : undefined,
+        language: code ? (x.language || 'javascript') : undefined,
+      } : x)), key)
       return
     }
+    const type = kind
     const options = q.options.length ? q.options : newQuestion(type).options
     // Single choice keeps at most one correct option.
     const correct = (key[q.id]?.correct || []).slice(0, type === 'single' ? 1 : undefined)
     key[q.id] = { correct }
-    setQuestions(qs.map(x => (x.id === q.id ? { ...x, type, options } : x)), key)
+    setQuestions(qs.map(x => (x.id === q.id ? { ...x, type, options, format: undefined, language: undefined } : x)), key)
   }
   function toggleCorrect(q: QuizQuestion, optionId: string) {
     const cur = answerKey[q.id]?.correct || []
@@ -111,11 +122,21 @@ export default function QuizBuilder({ quiz, answerKey, onChange }: Props) {
               <span className="font-semibold text-sm">Q{i + 1}</span>
               <select
                 className="input !w-auto text-xs"
-                value={q.type}
-                onChange={e => changeType(q, e.target.value as QuizQuestionType)}
+                value={questionKind(q)}
+                onChange={e => changeType(q, e.target.value as QuestionKind)}
               >
-                {TYPES.map(t => <option key={t} value={t}>{QUESTION_TYPE_LABEL[t]}</option>)}
+                {QUESTION_KINDS.map(t => <option key={t} value={t}>{QUESTION_KIND_LABEL[t]}</option>)}
               </select>
+              {isCodeQuestion(q) && (
+                <select
+                  className="input !w-auto text-xs"
+                  value={q.language || 'javascript'}
+                  onChange={e => patch(q.id, { language: e.target.value })}
+                  title="Language of the code editor students answer in"
+                >
+                  {CODE_LANGUAGES.map(l => <option key={l.id} value={l.id}>{l.label}</option>)}
+                </select>
+              )}
               <label className="flex items-center gap-1 text-xs text-vs-mute">
                 Points
                 <input
@@ -164,13 +185,19 @@ export default function QuizBuilder({ quiz, answerKey, onChange }: Props) {
               <div>
                 <label className="label">Model answer / grading notes (graders only)</label>
                 <textarea
-                  className="input text-sm"
-                  rows={3}
+                  className={`input text-sm ${isCodeQuestion(q) ? 'font-mono text-xs' : ''}`}
+                  rows={isCodeQuestion(q) ? 6 : 3}
+                  spellCheck={!isCodeQuestion(q)}
                   value={answerKey[q.id]?.model_answer ?? ''}
                   onChange={e => setModelAnswer(q, e.target.value)}
-                  placeholder="Key points a full-marks answer should cover…"
+                  placeholder={isCodeQuestion(q) ? 'A correct solution, plus notes on what earns partial marks…' : 'Key points a full-marks answer should cover…'}
                 />
-                <div className="text-[11px] text-vs-mute mt-1">Students type a free-text answer. Gemini scores it against this model answer when they submit (partial marks allowed); you can check and change the score in Submissions. A clear model answer gives better AI scores.</div>
+                <div className="text-[11px] text-vs-mute mt-1">
+                  {isCodeQuestion(q)
+                    ? 'Students answer in a code editor (monospace, auto-indent, bracket closing). '
+                    : 'Students type a free-text answer. '}
+                  Gemini scores it against this model answer when they submit (partial marks allowed); you can check and change the score in Submissions. A clear model answer gives better AI scores.
+                </div>
               </div>
             ) : (
               <div className="space-y-1.5">
@@ -213,9 +240,9 @@ export default function QuizBuilder({ quiz, answerKey, onChange }: Props) {
       })}
 
       <div className="flex flex-wrap gap-2">
-        {TYPES.map(t => (
+        {QUESTION_KINDS.map(t => (
           <button key={t} type="button" className="btn-ghost text-sm" onClick={() => add(t)}>
-            + {QUESTION_TYPE_LABEL[t]}
+            + {QUESTION_KIND_LABEL[t]}
           </button>
         ))}
       </div>

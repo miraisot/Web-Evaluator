@@ -150,7 +150,9 @@ export default function Home() {
                       )}
                     </div>
                     <div className="shrink-0">
-                      {submitted
+                      {submitted && r.results_released === true
+                        ? <Link className="btn" to={`/results/${r.id}`}>View result</Link>
+                        : submitted
                         ? <span className="inline-block px-3 py-1.5 rounded border border-emerald-700 bg-emerald-900/30 text-emerald-300 text-sm">Submitted</span>
                         : open
                           ? <Link className="btn" to={`/solve/${r.id}`}>Open</Link>

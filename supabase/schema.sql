@@ -1943,3 +1943,9 @@ begin
 end $$;
 
 notify pgrst, 'reload schema';
+
+-- ---------- Results release (migration_results_release.sql) ----------
+-- Faculty choose when students see their marks. Additive only; RLS unchanged.
+alter table public.assignments
+  add column if not exists results_released boolean not null default false;
+notify pgrst, 'reload schema';

@@ -3,6 +3,9 @@ import { Link, useParams, useNavigate } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../lib/auth'
 import CodeEditor from '../components/CodeEditor'
+import ProblemsPanel from '../components/ProblemsPanel'
+import { setProjectFiles } from '../lib/monacoSetup'
+import type { Monaco } from '@monaco-editor/react'
 import Preview from '../components/Preview'
 import ReactPreview from '../components/ReactPreview'
 import Markdown from '../components/Markdown'
@@ -85,6 +88,9 @@ export default function Solve() {
   const [active, setActive] = useState<string>('index.html')
   const [openTabs, setOpenTabs] = useState<string[]>([])  // editor tabs, in order
   const tabBarRef = useRef<HTMLDivElement>(null)
+  // Bumped by "Reload editor": remounts only the code editor, never the page.
+  const [editorKey, setEditorKey] = useState(0)
+  const monacoRef = useRef<Monaco | null>(null)
   const [loading, setLoading] = useState(true)
   const [err, setErr] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
@@ -545,6 +551,56 @@ export default function Solve() {
   }
 
   const fileNames = useMemo(() => Object.keys(files), [files])
+  // Import-path completion suggests these files.
+  useEffect(() => { setProjectFiles(fileNames) }, [fileNames])
+  // Approved packages = the starter package.json faculty wrote. Projects
+  // without one keep today's behaviour (no filtering).
+  const approvedPackagesFrom = useMemo(() => {
+    const s = assignment?.project.starter_files
+    return s && s['package.json'] != null ? s : undefined
+  }, [assignment])
+
+  // Drops Monaco's cached copy of a path (renamed or deleted file) so a later
+  // file at the same path can never open with the old text. The copy the
+  // editor is showing right now is left alone; CodeEditor re-syncs it.
+  function dropCachedModel(name: string) {
+    const monaco = monacoRef.current
+    if (!monaco) return
+    const model = monaco.editor.getModel(monaco.Uri.parse(name))
+    if (model && model !== editorRef.current?.getModel()) model.dispose()
+  }
+
+  // "Reload editor": throw away the editor and every cached Monaco copy and
+  // mount a fresh one from `files` — the same state autosave sends to the
+  // server — so nothing typed is lost and the page is not reloaded.
+  function reloadEditor() {
+    const monaco = monacoRef.current
+    // The model on screen is disposed by the editor itself when it unmounts.
+    const shown = editorRef.current?.getModel()
+    editorRef.current = null
+    if (monaco) for (const m of monaco.editor.getModels()) if (m !== shown) m.dispose()
+    setEditorKey(k => k + 1)
+  }
+
+  function formatCode() {
+    const ed = editorRef.current
+    if (!ed) return
+    const action = ed.getAction('editor.action.formatDocument')
+    if (!action) return alert('This file type has no formatter.')
+    void action.run()
+  }
+
+  function goToProblem(file: string, line: number, column: number) {
+    openFile(file)
+    // Let the editor switch to the file first.
+    window.setTimeout(() => {
+      const ed = editorRef.current
+      if (!ed) return
+      ed.setPosition({ lineNumber: line, column })
+      ed.revealLineInCenter(line)
+      ed.focus()
+    }, 60)
+  }
 
   // Keep the active tab in view when it's opened from the sidebar. Sets
   // scrollLeft directly: scrollIntoView could also scroll the page itself.
@@ -666,6 +722,34 @@ export default function Solve() {
     const dir = name.includes('/') ? name.slice(0, name.lastIndexOf('/')) : ''
     if (dir) setFolders(fs => (fs.includes(dir) ? fs : [...fs, dir]))
     closeTabs([name])
+    dropCachedModel(name)
+  }
+  // Rename or move a file (the new name may include folders). The content
+  // moves inside one state update read from the latest state, so an edit made
+  // just before renaming can't be lost.
+  function renameFile(name: string) {
+    const type: ProjectType = assignment?.project.project_type || 'html'
+    if (protectedFilesFor(type).includes(name)) return alert('This file is required and cannot be renamed.')
+    const typed = prompt(`Rename ${name} to (you can include folders, e.g. components/Button.jsx):`, name)?.trim()
+    if (!typed) return
+    const clean = cleanPath(typed)
+    if (!clean || clean === name) return
+    if (files[clean] != null) return alert('A file with that name already exists')
+    if (isFolderPath(clean)) return alert('A folder with that name already exists')
+    if (isInsideFile(clean)) return alert('That path goes inside a file. Files can only go in folders.')
+    setFiles(f => {
+      if (!(name in f) || clean in f) return f
+      const next: FileMap = {}
+      // Keep the original order so the tree and tabs don't jump around.
+      for (const [k, v] of Object.entries(f)) next[k === name ? clean : k] = v
+      return next
+    })
+    // Keep the old folder even if it is now empty, as editors do.
+    const dir = name.includes('/') ? name.slice(0, name.lastIndexOf('/')) : ''
+    if (dir) setFolders(fs => (fs.includes(dir) ? fs : [...fs, dir]))
+    setOpenTabs(t => t.map(x => (x === name ? clean : x)))
+    setActive(a => (a === name ? clean : a))
+    dropCachedModel(name)
   }
   function removeFolder(dir: string) {
     const inside = fileNames.filter(n => n.startsWith(dir + '/'))
@@ -681,6 +765,7 @@ export default function Solve() {
       return parent && !kept.includes(parent) ? [...kept, parent] : kept
     })
     closeTabs(inside)
+    inside.forEach(dropCachedModel)
   }
 
   async function submit() {
@@ -957,6 +1042,7 @@ export default function Solve() {
                 onAddFile={addFile}
                 onAddFolder={addFolder}
                 onDeleteFile={removeFile}
+                onRenameFile={renameFile}
                 onDeleteFolder={removeFolder}
               />
             </div>
@@ -1070,7 +1156,8 @@ export default function Solve() {
         {/* Editor */}
         {!previewFull && (
         <section className="flex-1 flex flex-col min-w-0">
-          <div ref={tabBarRef} className="relative h-8 shrink-0 border-b border-vs-border bg-vs-sidebar flex items-stretch text-xs overflow-x-auto">
+          <div className="h-8 shrink-0 border-b border-vs-border bg-vs-sidebar flex items-stretch text-xs">
+          <div ref={tabBarRef} className="relative flex-1 min-w-0 flex items-stretch overflow-x-auto">
             {openTabs.map(n => {
               const base = n.includes('/') ? n.slice(n.lastIndexOf('/') + 1) : n
               return (
@@ -1093,16 +1180,31 @@ export default function Solve() {
               )
             })}
           </div>
+          <div className="shrink-0 flex items-center gap-1 px-1 border-l border-vs-border">
+            <button
+              onClick={formatCode}
+              disabled={!active || files[active] == null}
+              className="px-2 h-6 rounded text-vs-mute hover:text-vs-text hover:bg-vs-panel disabled:opacity-40"
+              title="Format this file (fix indentation and spacing). Undo with Cmd/Ctrl + Z."
+            >Format</button>
+            <button
+              onClick={reloadEditor}
+              className="px-2 h-6 rounded text-vs-mute hover:text-vs-text hover:bg-vs-panel"
+              title="Restart only the code editor if it stops responding. Your code is kept; the page is not reloaded."
+            >⟳ Reload editor</button>
+          </div>
+          </div>
           <div className="flex-1 min-h-0">
             {active && files[active] != null
-              ? <CodeEditor file={active} value={files[active]} onChange={v => updateFile(active, v)}
-                  onMount={ed => { editorRef.current = ed; trackerRef.current?.attachEditor(ed) }} />
+              ? <CodeEditor key={editorKey} file={active} value={files[active]} onChange={v => updateFile(active, v)}
+                  onMount={(ed, monaco) => { editorRef.current = ed; monacoRef.current = monaco; trackerRef.current?.attachEditor(ed) }} />
               : (
                 <div className="h-full grid place-items-center text-sm text-vs-mute">
                   No file open. Pick a file from the sidebar.
                 </div>
               )}
           </div>
+          <ProblemsPanel files={fileNames} onGo={goToProblem} />
         </section>
         )}
 
@@ -1146,7 +1248,7 @@ export default function Solve() {
             </div>
             <div className="flex-1 min-h-0">
               {assignment.project.project_type === 'react'
-                ? <ReactPreview files={files} assets={assets} />
+                ? <ReactPreview files={files} assets={assets} approvedFrom={approvedPackagesFrom} />
                 : <Preview files={files} assets={assets} />}
             </div>
           </section>

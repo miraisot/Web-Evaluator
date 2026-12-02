@@ -1,7 +1,11 @@
 import { useRef } from 'react'
 import type { FileMap, Quiz } from '../lib/types'
-import { decodeChoice, encodeChoice, hasNegativeMarking, isAnswered, negativeMarks, quizMaxPoints, QUESTION_TYPE_LABEL } from '../lib/quiz'
+import {
+  codeAnswerPath, decodeChoice, encodeChoice, hasNegativeMarking, isAnswered, isCodeQuestion, negativeMarks,
+  questionKind, quizMaxPoints, QUESTION_KIND_LABEL,
+} from '../lib/quiz'
 import Markdown from './Markdown'
+import CodeEditor from './CodeEditor'
 
 interface Props {
   title: string
@@ -38,7 +42,7 @@ export default function QuizTaker({ title, instructions, quiz, answers, onChange
               className={`h-8 rounded text-xs border ${isAnswered(q, answers)
                 ? 'bg-emerald-900/40 border-emerald-700 text-emerald-200'
                 : 'border-vs-border text-vs-mute hover:text-vs-text'}`}
-              title={`Q${i + 1} · ${QUESTION_TYPE_LABEL[q.type]}`}
+              title={`Q${i + 1} · ${QUESTION_KIND_LABEL[questionKind(q)]}`}
             >{i + 1}</button>
           ))}
         </div>
@@ -71,7 +75,7 @@ export default function QuizTaker({ title, instructions, quiz, answers, onChange
               >
                 <div className="flex items-center gap-2 text-xs text-vs-mute">
                   <span className="font-semibold text-vs-text text-sm">Q{i + 1}.</span>
-                  <span>{QUESTION_TYPE_LABEL[q.type]}</span>
+                  <span>{QUESTION_KIND_LABEL[questionKind(q)]}</span>
                   {q.type === 'multiple' && <span>· select all that apply</span>}
                   <span className="ml-auto">
                     {q.points} pt{q.points === 1 ? '' : 's'}
@@ -82,7 +86,17 @@ export default function QuizTaker({ title, instructions, quiz, answers, onChange
                 </div>
                 <Markdown source={q.prompt} className="prose-md-lg" allowLinks={quiz.allowLinks} />
 
-                {q.type === 'paragraph' ? (
+                {isCodeQuestion(q) ? (
+                  <div className="h-72 rounded border border-vs-border overflow-hidden resize-y min-h-[10rem]">
+                    <CodeEditor
+                      file={codeAnswerPath(q)}
+                      language={q.language || 'javascript'}
+                      value={answers[q.id] ?? ''}
+                      onChange={v => onChange(q.id, v)}
+                      readOnly={disabled}
+                    />
+                  </div>
+                ) : q.type === 'paragraph' ? (
                   <div>
                     <textarea
                       className="input text-sm leading-relaxed"
