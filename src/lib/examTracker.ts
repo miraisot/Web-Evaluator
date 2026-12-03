@@ -42,6 +42,8 @@ export function startExamTracker(opts: {
   onAway?: (ms: number) => void
   /** A paste or drop from outside the exam was blocked (for a notice). */
   onBlocked?: (what: 'paste' | 'file' | 'drop') => void
+  /** Exams: block outside pastes / drops. Otherwise they're only logged. */
+  blockOutside?: boolean
 }): ExamTracker {
   const queue: TrackedEvent[] = []
   // Text copied inside the exam page: pasting it is normal editing. Kept for
@@ -125,11 +127,12 @@ export function startExamTracker(opts: {
   // problem's own text) can be pasted. Images and files never. The listener
   // runs in the capture phase on the document, so the editor never sees a
   // blocked paste. Blocked attempts are logged with a sample of the text.
+  const blocking = opts.blockOutside === true
   const block = (e: Event) => { e.preventDefault(); e.stopImmediatePropagation() }
   const hasFiles = (dt: DataTransfer | null) =>
     !!dt && (dt.files?.length > 0 || Array.from(dt.types || []).some(t => t === 'Files' || t.startsWith('image/')))
   const onPaste = (e: ClipboardEvent) => {
-    if (hasFiles(e.clipboardData)) {
+    if (blocking && hasFiles(e.clipboardData)) {
       block(e)
       push('paste', { blocked: true, internal: false, chars: 0, file: opts.activeFile(), kind: 'file_or_image' })
       opts.onBlocked?.('file')
@@ -139,6 +142,12 @@ export function startExamTracker(opts: {
     try { text = e.clipboardData?.getData('text/plain') || '' } catch { /* not readable */ }
     if (!text) return
     const internal = isInternal(text)
+    if (!internal && !blocking) {
+      // Not an exam: allowed, but logged with a sample as before.
+      lastPasteAt = Date.now()
+      if (text.length >= 15) push('paste', { chars: text.length, lines: text.split('\n').length, file: opts.activeFile(), internal: false, sample: text.slice(0, SAMPLE_CHARS) })
+      return
+    }
     if (!internal) {
       block(e)
       push('paste', {
@@ -154,8 +163,9 @@ export function startExamTracker(opts: {
     push('paste', { chars: text.length, lines: text.split('\n').length, file: opts.activeFile(), internal: true })
   }
   // Drag-and-drop from outside (files, or text from another app) is blocked too.
-  const onDragOver = (e: DragEvent) => { if (hasFiles(e.dataTransfer)) block(e) }
+  const onDragOver = (e: DragEvent) => { if (blocking && hasFiles(e.dataTransfer)) block(e) }
   const onDrop = (e: DragEvent) => {
+    if (!blocking) return
     const dt = e.dataTransfer
     let text = ''
     try { text = dt?.getData('text/plain') || '' } catch { /* not readable */ }

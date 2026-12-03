@@ -14,7 +14,7 @@ const WARNINGS: Record<AlertKind, string> = {
   talking: "Please don't talk during the exam.",
 }
 
-export interface ProctoringPanelHandle { stop(): void }
+export interface ProctoringPanelHandle { stop(): void; endAlerts(): void }
 
 export default forwardRef<ProctoringPanelHandle, {
   assignmentId: string
@@ -33,7 +33,10 @@ export default forwardRef<ProctoringPanelHandle, {
   recordRef.current = record
 
   // Ends proctoring and turns the camera off (called when the exam is submitted).
-  useImperativeHandle(ref, () => ({ stop: () => { monitorRef.current?.stop({ releaseCamera: true }); monitorRef.current = null } }), [])
+  useImperativeHandle(ref, () => ({
+    stop: () => { monitorRef.current?.stop({ releaseCamera: true }); monitorRef.current = null },
+    endAlerts: () => { monitorRef.current?.endAlerts() },
+  }), [])
   const streamRef = useRef(stream)
 
   useEffect(() => {

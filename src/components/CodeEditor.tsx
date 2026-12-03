@@ -17,7 +17,7 @@ const langForFile = (name: string) => {
 const BUNDLE_WAIT_MS = 15_000
 
 export default function CodeEditor({
-  file, value, onChange, readOnly, onMount, language,
+  file, value, onChange, readOnly, onMount, language, contextMenu = true,
 }: {
   file: string
   value: string
@@ -26,6 +26,8 @@ export default function CodeEditor({
   onMount?: OnMount
   /** Overrides the language picked from the file name. */
   language?: string
+  /** Off in exams: the menu's Paste reads the clipboard without a paste event. */
+  contextMenu?: boolean
 }) {
   const [ready, setReady] = useState(false)
   useEffect(() => {
@@ -82,6 +84,7 @@ export default function CodeEditor({
         scrollBeyondLastLine: false,
         automaticLayout: true,
         readOnly: !!readOnly,
+        contextmenu: contextMenu,
         // Exam policy: no code suggestions. Import paths are still suggested
         // inside import strings (see monacoSetup.ts).
         quickSuggestions: { other: false, comments: false, strings: true },

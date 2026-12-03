@@ -97,6 +97,8 @@ export interface Monitor {
   /** Swap in a new stream after the student turns the camera back on. */
   replaceStream(stream: MediaStream): void
   snapshot(reason: string): Promise<void>
+  /** Log any alert still running (before submitting); checking continues. */
+  endAlerts(): void
   /** Stop checking. `releaseCamera` also turns the camera off (end of exam). */
   stop(opts?: { releaseCamera?: boolean }): void
   /** The stream currently in use (it changes after a camera restart). */
@@ -239,6 +241,7 @@ export function startMonitor(o: MonitorOptions): Monitor {
       lastFrameChange = performance.now()
     },
     snapshot,
+    endAlerts() { analyzer.flush(performance.now()) },
     currentStream: () => stream,
     stop(opts) {
       if (opts?.releaseCamera) stream.getTracks().forEach(t => t.stop())

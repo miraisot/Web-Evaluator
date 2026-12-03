@@ -2074,7 +2074,7 @@ begin
     -- Numeric / boolean fields the summary view casts must be well-formed.
     continue when exists (
       select 1 from jsonb_each(e->'detail') d
-      where (d.key in ('chars', 'away_ms', 'keys', 'lines', 'screens', 'faces', 'duration_ms')
+      where (d.key in ('chars', 'away_ms', 'keys', 'lines', 'screens', 'faces', 'duration_ms', 'interval_s')
              and case when jsonb_typeof(d.value) = 'number'
                       then (d.value)::numeric < 0 or (d.value)::numeric > 100000000
                            or (d.value)::numeric <> trunc((d.value)::numeric)
@@ -2151,6 +2151,7 @@ select
   count(*) filter (where e.kind = 'reentry_approved') as reentries,
   count(*) filter (where e.kind = 'reentry_denied') as reentries_denied,
   bool_or(e.kind = 'proctoring_started') as proctored,
+  coalesce(max((e.detail->>'interval_s')::int) filter (where e.kind = 'proctoring_started'), 0) as snapshot_interval_s,
   count(*) filter (where e.kind = 'proctoring_unavailable') as proctoring_unavailable,
   count(*) filter (where e.kind = 'camera_off') as camera_off_events,
   (coalesce(sum((e.detail->>'duration_ms')::bigint) filter (where e.kind = 'camera_off'), 0) / 1000)::bigint as camera_off_seconds,
@@ -2185,15 +2186,20 @@ grant execute on function public.exam_proctoring_settings(uuid) to authenticated
 
 -- ---------- admin: how much code appeared vs how much was typed ---------------
 -- Final submitted code size minus the starter code, per coding submission
--- (quizzes excluded: their answers are clicks). Compared in the app
+-- (quizzes excluded: their answers are clicks). Whitespace is not counted:
+-- auto-indent and Tab add spaces without matching keystrokes. Compared in the app
 -- (src/lib/integrity.ts) with keystrokes + pastes + logged inserts; a large
 -- unexplained part means code arrived some other way (auto-typer, tracking
 -- switched off, typed from another device).
 drop view if exists public.submission_code_growth;
 create view public.submission_code_growth with (security_invoker = true) as
 select s.id as submission_id, s.assignment_id, s.student_id,
-       coalesce((select sum(length(v)) from jsonb_each_text(s.files) f(k, v)), 0)::int as final_chars,
-       coalesce((select sum(length(v)) from jsonb_each_text(p.starter_files) f(k, v)), 0)::int as starter_chars
+       case when jsonb_typeof(s.files) = 'object'
+            then coalesce((select sum(length(regexp_replace(v, '\s', '', 'g'))) from jsonb_each_text(s.files) f(k, v)), 0)
+            else 0 end::int as final_chars,
+       case when jsonb_typeof(p.starter_files) = 'object'
+            then coalesce((select sum(length(regexp_replace(v, '\s', '', 'g'))) from jsonb_each_text(p.starter_files) f(k, v)), 0)
+            else 0 end::int as starter_chars
 from public.submissions s
 join public.assignments a on a.id = s.assignment_id
 join public.projects p on p.id = a.project_id

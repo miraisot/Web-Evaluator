@@ -32,6 +32,7 @@ export interface IntegritySummary {
   reentries_denied?: number
   // camera proctoring + paste blocking + code growth (migration_proctoring.sql)
   proctored?: boolean | null
+  snapshot_interval_s?: number
   proctoring_unavailable?: number
   camera_off_events?: number
   camera_off_seconds?: number
@@ -89,7 +90,7 @@ export const RISK_RULES = {
   flagCameraOffSec: 60,
   reviewLookingAway: 3,
   reviewTalking: 2,
-  flagStillGapSec: 300,       // no photo arrived for 5 min while proctored
+  flagStillGapSec: 300,       // no photo for 5 min (or 2.5 photo intervals, if longer)
   // Code that appeared beyond what was typed / pasted / inserted (item: code growth)
   growthMinChars: 800,        // ignore small differences (auto-closing brackets, etc.)
   reviewUnexplained: 0.4,     // share of the new code with no typing behind it
@@ -149,7 +150,13 @@ export function assessRisk(s: IntegritySummary | null | undefined, extras: RiskE
   if ((s.talking ?? 0) >= R.reviewTalking) review.push(`Talking or speech was picked up ${s.talking} time(s).`)
   if (s.proctoring_unavailable) review.push('The face / phone check could not run on this computer (photos were still taken).')
   const st = extras.stills
-  if (s.proctored && st && st.longest_gap_s >= R.flagStillGapSec) flag.push(`No camera photo arrived for ${secs(st.longest_gap_s)} at one point (camera blocked or proctoring switched off).`)
+  const gapLimit = Math.max(R.flagStillGapSec, Math.round(2.5 * (s.snapshot_interval_s || 60)))
+  if (s.proctored && st && st.longest_gap_s >= gapLimit) {
+    const line = `No camera photo arrived for ${secs(st.longest_gap_s)} at one point (camera blocked or proctoring switched off).`
+    // A wait for re-entry approval also leaves a gap: review rather than flag.
+    if (s.reentries) review.push(line + ' The student also left and re-entered the exam.')
+    else flag.push(line)
+  }
   if (s.proctored && st && !st.has_registration_photo) review.push('No start photo was saved.')
 
   // Code that appeared without typing behind it

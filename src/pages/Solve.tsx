@@ -20,6 +20,7 @@ import { startExamTracker, type ExamTracker } from '../lib/examTracker'
 import ExamStartCheck, { type ProctoringSettings } from '../components/ExamStartCheck'
 import ProctoringPanel, { type ProctoringPanelHandle } from '../components/ProctoringPanel'
 import type { Assignment, FileMap, Project, ProjectAsset, ProjectType } from '../lib/types'
+import { categoryFor } from '../lib/types'
 // Bundled reference docs served from inside the app so they work under
 // Safe Exam Browser without widening the URL allow-list.
 import reactReferenceMd from '../docs/react-reference.md?raw'
@@ -442,11 +443,17 @@ export default function Solve() {
   const activeRef = useRef(active)
   useEffect(() => { activeRef.current = active }, [active])
   const examOpenNow = Boolean(assignment) && Date.now() <= new Date(assignment!.ends_at).getTime()
+  // Exam rules (integrity notice, blocked outside pastes, away warning, no
+  // right-click menu) apply to exams: SEB-locked assignments or anything not
+  // in the "Assignments" (homework / practice) category. Activity is still
+  // logged for every assignment.
+  const isExam = Boolean(assignment) && (Boolean(assignment!.seb_config_id) || categoryFor(assignment!.project) !== 'Assignments')
+  const requiresStartCheck = isExam || Boolean(proctoring?.enabled)
   // The integrity notice (and camera check) must be passed before the exam shows.
   const needsStartCheck = Boolean(assignment) && !loading && !gateError && !err && !alreadySubmittedAt
-    && examOpenNow && !startDone && proctoring !== null
+    && examOpenNow && requiresStartCheck && !startDone && proctoring !== null
   const trackingOn = Boolean(assignment) && !loading && !gateError && !err && !alreadySubmittedAt
-    && !autoSubmitted && remaining !== 'Time up' && startDone
+    && !autoSubmitted && remaining !== 'Time up' && (startDone || !requiresStartCheck)
   useEffect(() => {
     if (!trackingOn || !assignment) return
     const problem = [
@@ -457,7 +464,8 @@ export default function Solve() {
       assignmentId: assignment.id,
       activeFile: () => activeRef.current,
       problemText: () => problem,
-      onAway: ms => setAwayNotice(Math.round(ms / 1000)),
+      blockOutside: isExam,
+      onAway: ms => { if (isExam) setAwayNotice(Math.round(ms / 1000)) },
       onBlocked: what => {
         setBlockedNotice(what === 'file' ? 'Pasting images or files is not allowed in the exam.'
           : what === 'drop' ? 'Dragging content into the exam is blocked.'
@@ -468,7 +476,7 @@ export default function Solve() {
     trackerRef.current = tracker
     if (editorRef.current) tracker.attachEditor(editorRef.current)
     return () => { tracker.stop(); trackerRef.current = null }
-  }, [trackingOn, assignment])
+  }, [trackingOn, assignment, isExam])
 
   // Esc closes the problem/expected/reference modal or exits preview fullscreen
   useEffect(() => {
@@ -549,7 +557,9 @@ export default function Solve() {
       file_count: Object.keys(filesRef.current).length,
     })
     const answers = filesRef.current
-    try { proctorRef.current?.stop(); await trackerRef.current?.flushNow() } catch { /* never block the auto-submit */ }
+    // Send pending events first (the server refuses them after submitting);
+    // the camera is only turned off once the submission is in.
+    try { proctorRef.current?.endAlerts(); await trackerRef.current?.flushNow() } catch { /* never block the auto-submit */ }
     const { data: inserted, error } = await supabase
       .from('submissions')
       .insert({ assignment_id: assignment.id, student_id: profile.id, files: answers })
@@ -570,6 +580,7 @@ export default function Solve() {
       // eslint-disable-next-line no-console
       console.log('[auto-submit] success')
       setAutoSubmitted('ok')
+      proctorRef.current?.stop()
       aiGradeQuizInBackground((inserted as { id?: string } | null)?.id, answers)
       try { localStorage.removeItem(draftKey(assignment.id)) } catch {}
       await supabase.from('submission_drafts').delete()
@@ -811,15 +822,16 @@ export default function Solve() {
       if (!confirm(msg)) return
     } else if (!confirm('Submit this version for evaluation?')) return
     setSubmitting(true)
-    try { proctorRef.current?.stop(); await trackerRef.current?.flushNow() } catch { /* never block submitting */ }
+    try { proctorRef.current?.endAlerts(); await trackerRef.current?.flushNow() } catch { /* never block submitting */ }
     const { data: inserted, error } = await supabase
       .from('submissions')
       .insert({ assignment_id: assignment.id, student_id: profile.id, files })
       .select('id')
       .single()
     setSubmitting(false)
-    if (error) return alert(error.message)
+    if (error) return alert(error.message) // proctoring keeps running; the student can retry
     didSubmitRef.current = true
+    proctorRef.current?.stop()
     aiGradeQuizInBackground((inserted as { id?: string } | null)?.id, files)
     localStorage.removeItem(draftKey(assignment.id))
     await supabase.from('submission_drafts').delete()
@@ -1261,7 +1273,7 @@ export default function Solve() {
           </div>
           <div className="flex-1 min-h-0">
             {active && files[active] != null
-              ? <CodeEditor key={editorKey} file={active} value={files[active]} onChange={v => updateFile(active, v)}
+              ? <CodeEditor key={editorKey} file={active} value={files[active]} onChange={v => updateFile(active, v)} contextMenu={!isExam}
                   onMount={(ed, monaco) => { editorRef.current = ed; monacoRef.current = monaco; trackerRef.current?.attachEditor(ed) }} />
               : (
                 <div className="h-full grid place-items-center text-sm text-vs-mute">
