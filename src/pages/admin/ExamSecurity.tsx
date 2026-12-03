@@ -21,7 +21,6 @@ export default function ExamSecurity() {
   const [editNets, setEditNets] = useState<{ id: string; text: string } | null>(null)
   const [busy, setBusy] = useState(false)
   const [camOn, setCamOn] = useState(false)
-  const [camInterval, setCamInterval] = useState(60)
 
   async function load() {
     const { data } = await supabase.from('seb_configs').select('*').order('created_at', { ascending: false })
@@ -50,7 +49,7 @@ export default function ExamSecurity() {
     setBusy(true)
     const { error } = await supabase.from('seb_configs').insert({
       name: name.trim() || 'Exam', config_keys: keys, browser_exam_keys: bekList, allowed_ip_ranges: netList.cidrs,
-      proctoring_enabled: camOn, snapshot_interval_s: Math.min(600, Math.max(20, Math.round(camInterval) || 60)),
+      proctoring_enabled: camOn,
     })
     setBusy(false)
     if (error) return alert(error.message)
@@ -124,17 +123,10 @@ export default function ExamSecurity() {
               <input type="checkbox" checked={camOn} onChange={e => setCamOn(e.target.checked)} />
               Camera + microphone proctoring
             </label>
-            {camOn && (
-              <label className="flex items-center gap-2 text-xs text-vs-mute">
-                Photo every
-                <input type="number" min={20} max={600} className="input w-20 text-xs" value={camInterval}
-                  onChange={e => setCamInterval(Number(e.target.value))} />
-                seconds
-              </label>
-            )}
             <div className="text-[11px] text-vs-mute">
               For exams taken outside the exam room. Checks on the student's laptop for: face not visible, another
-              person, looking away while not typing, a phone, talking. Saves small photos, not video or audio.
+              person, looking away while not typing, a phone, talking. Saves a small photo at the start and when an
+              alert starts (no timed photos), not video or audio.
             </div>
           </div>
           <button className="btn w-full" disabled={busy}>{busy ? '…' : 'Add config'}</button>
@@ -172,7 +164,7 @@ export default function ExamSecurity() {
                   </div>
                 )}
                 <div className={`text-xs ${c.proctoring_enabled ? 'text-amber-300' : 'text-vs-mute'}`}>
-                  {c.proctoring_enabled ? `Camera proctoring on · photo every ${c.snapshot_interval_s} s` : 'No camera proctoring'}
+                  {c.proctoring_enabled ? 'Camera proctoring on · photos at start and at alerts' : 'No camera proctoring'}
                 </div>
               </div>
               <div className="flex flex-col items-end gap-1 shrink-0">
