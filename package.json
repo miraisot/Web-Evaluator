@@ -8,10 +8,13 @@
     "build": "tsc -b && vite build",
     "preview": "vite preview",
     "db:apply": "node scripts/apply-schema.mjs",
-    "db:dump": "node scripts/db-dump.mjs"
+    "db:dump": "node scripts/db-dump.mjs",
+    "predev": "node scripts/copy-mediapipe-wasm.mjs",
+    "prebuild": "node scripts/copy-mediapipe-wasm.mjs"
   },
   "dependencies": {
     "@codesandbox/sandpack-react": "^2.20.0",
+    "@mediapipe/tasks-vision": "1.2.3",
     "@monaco-editor/react": "^4.6.0",
     "@supabase/supabase-js": "^2.45.0",
     "dompurify": "^3.1.6",

@@ -136,6 +136,16 @@
 			<key>regex</key>
 			<false/>
 		</dict>
+		<dict>
+			<key>action</key>
+			<integer>1</integer>
+			<key>active</key>
+			<true/>
+			<key>expression</key>
+			<string>storage.googleapis.com/mediapipe-models/*</string>
+			<key>regex</key>
+			<false/>
+		</dict>
 	</array>
 </dict>
 </plist>

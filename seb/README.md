@@ -121,6 +121,49 @@ knows SEB's algorithm, so a very technical student could fake it with a
 script. The one-time code per attempt stops simple replay, and the log shows
 the browser and IP of every session, but invigilation still matters.
 
+## Camera + microphone proctoring (exams outside the exam room)
+
+For exams taken from home or another location, or to catch phone use. Turn it
+on per config: Admin → **Exam security** → *Camera + microphone proctoring*
+(new config) or **Turn camera on** (existing config). Every exam locked to
+that config then:
+
+- starts with the integrity notice, a camera + microphone check (exactly one
+  face visible for 2 s) and a **start photo**;
+- checks the camera on the student's laptop (MediaPipe, nothing streamed):
+  face not visible (5 s), another person (1.5 s), looking away (4 s; looking
+  down only counts when the student isn't typing, so the keyboard is fine),
+  a **mobile phone** in view, talking (3 s);
+- saves a small photo every *N* seconds (default 60) and one when an alert
+  starts, to the private `proctoring` bucket. **No video or audio is
+  recorded**;
+- hides the exam while the camera is off (and logs how long);
+- flags a gap in photos from the server's own upload times, so switching the
+  browser checks off still shows up.
+
+Review: each submission's *Exam integrity* box shows the reasons, the log and
+a **Camera photos** section (start photo, photos at alerts, routine photos).
+Delete a student's photos there once any review or appeal is finished.
+
+**The .seb file must allow the camera and microphone.** In the SEB Config
+Tool, *Browser* tab, tick *Allow video capture (webcam)* and *Allow audio
+capture (microphone)*, then save and copy the Config Key again (it changes).
+The exact settings names could not be confirmed from SEB's docs, so check them
+in the tool. The template already allows `storage.googleapis.com/mediapipe-models/*`
+(the AI model files); the runtime is served from our own site.
+
+**Versions:** camera access works from SEB 3.2 on Windows and SEB 3.0 on
+macOS 11.1+ (modern engine). On a Mac, also allow SEB under *System Settings →
+Privacy & Security → Camera* and *Microphone*.
+
+**Dry run with camera:** the pre-exam camera check proves the file is right:
+if it says access was refused, the .seb file or the OS permission is missing.
+Try: a phone held up to the camera, a second person, covering the camera.
+
+If the AI models can't load (old laptop, blocked download), the exam still
+opens with photos only, and "The face / phone check could not run" shows on
+the submission.
+
 ## Before the exam
 
 1. **Save the hand-out file encrypted** (recommended). It's plain XML, so a

@@ -17,6 +17,8 @@ import { exitExam, inSafeExamBrowser } from '../lib/seb'
 import { examHeartbeat, openExamSession, reentryStatus, requestAdmission } from '../lib/examGate'
 import { GATE_MESSAGES, type GateFailure } from '../lib/examSession'
 import { startExamTracker, type ExamTracker } from '../lib/examTracker'
+import ExamStartCheck, { type ProctoringSettings } from '../components/ExamStartCheck'
+import ProctoringPanel, { type ProctoringPanelHandle } from '../components/ProctoringPanel'
 import type { Assignment, FileMap, Project, ProjectAsset, ProjectType } from '../lib/types'
 // Bundled reference docs served from inside the app so they work under
 // Safe Exam Browser without widening the URL allow-list.
@@ -112,6 +114,15 @@ export default function Solve() {
   const [gateError, setGateError] = useState<GateFailure | null>(null)
   const [examSessionOpen, setExamSessionOpen] = useState(false)
   const [sessionLost, setSessionLost] = useState<string | null>(null)
+  // Integrity notice / camera check before the exam, and camera proctoring.
+  const [proctoring, setProctoring] = useState<ProctoringSettings | null>(null)
+  const [startDone, setStartDone] = useState(false)
+  const [camStream, setCamStream] = useState<MediaStream | null>(null)
+  const proctorRef = useRef<ProctoringPanelHandle>(null)
+  // Student-facing notices from the tracker: back after leaving the window,
+  // and a blocked outside paste / drop.
+  const [awayNotice, setAwayNotice] = useState<number | null>(null)
+  const [blockedNotice, setBlockedNotice] = useState<string | null>(null)
   // After a successful auto-submit inside SEB, close SEB via the quit URL
   // (a short pause so the student can read the banner).
   useEffect(() => {
@@ -235,6 +246,11 @@ export default function Solve() {
       }
       if (!row.project) { setErr('Assignment not found or not visible'); setLoading(false); return }
       setAssignment(row)
+      {
+        const { data: ps } = await supabase.rpc('exam_proctoring_settings', { p_assignment: row.id })
+        const v = ps as { enabled?: boolean; snapshot_interval_s?: number } | null
+        setProctoring({ enabled: Boolean(v?.enabled), snapshotIntervalS: v?.snapshot_interval_s ?? 60 })
+      }
 
       const { data: a } = await supabase
         .from('project_assets')
@@ -425,8 +441,12 @@ export default function Solve() {
   const editorRef = useRef<Parameters<NonNullable<Parameters<typeof CodeEditor>[0]['onMount']>>[0] | null>(null)
   const activeRef = useRef(active)
   useEffect(() => { activeRef.current = active }, [active])
+  const examOpenNow = Boolean(assignment) && Date.now() <= new Date(assignment!.ends_at).getTime()
+  // The integrity notice (and camera check) must be passed before the exam shows.
+  const needsStartCheck = Boolean(assignment) && !loading && !gateError && !err && !alreadySubmittedAt
+    && examOpenNow && !startDone && proctoring !== null
   const trackingOn = Boolean(assignment) && !loading && !gateError && !err && !alreadySubmittedAt
-    && !autoSubmitted && remaining !== 'Time up'
+    && !autoSubmitted && remaining !== 'Time up' && startDone
   useEffect(() => {
     if (!trackingOn || !assignment) return
     const problem = [
@@ -437,6 +457,13 @@ export default function Solve() {
       assignmentId: assignment.id,
       activeFile: () => activeRef.current,
       problemText: () => problem,
+      onAway: ms => setAwayNotice(Math.round(ms / 1000)),
+      onBlocked: what => {
+        setBlockedNotice(what === 'file' ? 'Pasting images or files is not allowed in the exam.'
+          : what === 'drop' ? 'Dragging content into the exam is blocked.'
+          : 'Pasting from outside the exam is blocked. You can paste text you copied inside this exam.')
+        setTimeout(() => setBlockedNotice(null), 5000)
+      },
     })
     trackerRef.current = tracker
     if (editorRef.current) tracker.attachEditor(editorRef.current)
@@ -522,7 +549,7 @@ export default function Solve() {
       file_count: Object.keys(filesRef.current).length,
     })
     const answers = filesRef.current
-    try { await trackerRef.current?.flushNow() } catch { /* never block the auto-submit */ }
+    try { proctorRef.current?.stop(); await trackerRef.current?.flushNow() } catch { /* never block the auto-submit */ }
     const { data: inserted, error } = await supabase
       .from('submissions')
       .insert({ assignment_id: assignment.id, student_id: profile.id, files: answers })
@@ -784,7 +811,7 @@ export default function Solve() {
       if (!confirm(msg)) return
     } else if (!confirm('Submit this version for evaluation?')) return
     setSubmitting(true)
-    try { await trackerRef.current?.flushNow() } catch { /* never block submitting */ }
+    try { proctorRef.current?.stop(); await trackerRef.current?.flushNow() } catch { /* never block submitting */ }
     const { data: inserted, error } = await supabase
       .from('submissions')
       .insert({ assignment_id: assignment.id, student_id: profile.id, files })
@@ -856,10 +883,48 @@ export default function Solve() {
     )
   }
 
+  if (needsStartCheck && profile) {
+    return (
+      <ExamStartCheck
+        assignmentId={assignment.id}
+        studentId={profile.id}
+        title={assignment.project.title}
+        proctoring={proctoring!}
+        onReady={stream => { setCamStream(stream); setStartDone(true) }}
+      />
+    )
+  }
+
   return (
     // overflow-hidden: the page itself must never scroll, or scrolling past
     // the end inside the preview iframe chains up and shifts the whole UI.
     <div className="h-screen flex flex-col overflow-hidden">
+      {proctoring?.enabled && camStream && trackingOn && profile && (
+        <ProctoringPanel
+          ref={proctorRef}
+          assignmentId={assignment.id}
+          studentId={profile.id}
+          stream={camStream}
+          snapshotIntervalS={proctoring.snapshotIntervalS}
+          record={(k, d) => trackerRef.current?.record(k, d)}
+        />
+      )}
+      {awayNotice !== null && trackingOn && (
+        <div className="fixed inset-0 z-[65] bg-black/70 grid place-items-center p-6">
+          <div className="card max-w-md text-center space-y-3">
+            <h1 className="text-lg font-semibold">You left the exam window</h1>
+            <p className="text-sm text-vs-mute">
+              You were away for {awayNotice} s. This is recorded and visible to your invigilator. Stay in the exam window until you submit.
+            </p>
+            <button className="btn" onClick={() => setAwayNotice(null)}>Back to the exam</button>
+          </div>
+        </div>
+      )}
+      {blockedNotice && (
+        <div className="fixed top-12 left-1/2 -translate-x-1/2 z-[60] rounded border border-amber-500/50 bg-amber-950/90 px-3 py-2 text-sm text-amber-100 shadow-lg" role="alert">
+          {blockedNotice}
+        </div>
+      )}
       {/* Top bar */}
       <header className="brand-header h-10 shrink-0 px-3 flex items-center justify-between text-sm">
         <div className="flex items-center gap-3 min-w-0">
