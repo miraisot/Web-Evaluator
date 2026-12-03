@@ -30,7 +30,47 @@ export interface IntegritySummary {
   reentry_requests?: number
   reentries?: number
   reentries_denied?: number
+  // camera proctoring + paste blocking + code growth (migration_proctoring.sql)
+  proctored?: boolean | null
+  snapshot_interval_s?: number
+  proctoring_unavailable?: number
+  camera_off_events?: number
+  camera_off_seconds?: number
+  no_face_events?: number
+  no_face_seconds?: number
+  multiple_faces?: number
+  max_faces?: number
+  looking_away?: number
+  phone_detected?: number
+  talking?: number
+  consent_given?: boolean | null
+  pastes_blocked?: number
+  inserted_chars?: number
+  internal_pasted_chars?: number
 }
+
+/** proctoring_snapshot_stats: stills per student per exam (server upload times). */
+export interface SnapshotStats {
+  assignment_id: string
+  student_id: string
+  stills: number
+  first_at: string
+  last_at: string
+  longest_gap_s: number
+  has_registration_photo: boolean
+}
+
+/** submission_code_growth: final code size vs the starter code. */
+export interface CodeGrowth {
+  submission_id: string
+  assignment_id: string
+  student_id: string
+  final_chars: number
+  starter_chars: number
+}
+
+/** Extra evidence beside the event summary (any of it may be missing). */
+export interface RiskExtras { stills?: SnapshotStats | null; growth?: CodeGrowth | null }
 
 export type RiskLevel = 'flagged' | 'review' | 'clean' | 'untracked'
 
@@ -45,10 +85,25 @@ export const RISK_RULES = {
   flagTotalAwaySec: 180,
   reviewFocusLosses: 3,
   reviewTotalAwaySec: 30,
+  // Camera proctoring
+  flagNoFaceSec: 60,          // face out of view this long in total
+  flagCameraOffSec: 60,
+  reviewLookingAway: 3,
+  reviewTalking: 2,
+  flagStillGapSec: 300,       // no photo for 5 min (or 2.5 photo intervals, if longer)
+  // Code that appeared beyond what was typed / pasted / inserted (item: code growth)
+  growthMinChars: 800,        // ignore small differences (auto-closing brackets, etc.)
+  reviewUnexplained: 0.4,     // share of the new code with no typing behind it
+  flagUnexplained: 0.6,
+  flagUnexplainedMinChars: 1500,
 }
 
-export function assessRisk(s: IntegritySummary | null | undefined): Risk {
-  if (!s || !s.tracked) {
+/** A student with this many Flagged exams is marked as a repeat case (Submissions page). */
+export const REPEAT_FLAG_THRESHOLD = 2
+
+export function assessRisk(s: IntegritySummary | null | undefined, extras: RiskExtras = {}): Risk {
+  // Tracked = the activity tracker or camera proctoring reported from this exam.
+  if (!s || !(s.tracked || s.proctored)) {
     // Blocked attempts can exist without tracking (they never got in).
     if (s && (s.blocked_wrong_config || s.blocked_second_device || s.blocked_wrong_network)) {
       return { level: 'flagged', reasons: blockedReasons(s) }
@@ -82,6 +137,41 @@ export function assessRisk(s: IntegritySummary | null | undefined): Risk {
   else if ((s.reentry_requests ?? 0) > (s.reentries ?? 0)) review.push('Left the exam and asked to re-enter (not approved).')
   if (s.device_changes) review.push(`Moved to another device ${s.device_changes} time(s) during the exam.`)
   if (s.ip_changes) review.push(`Network (IP address) changed ${s.ip_changes} time(s) during the exam.`)
+  if (s.pastes_blocked) review.push(`Tried to paste from outside the exam ${s.pastes_blocked} time(s) (blocked).`)
+
+  // Camera proctoring
+  if (s.phone_detected) flag.push(`A mobile phone was seen on camera ${s.phone_detected} time(s).`)
+  if (s.multiple_faces) flag.push(`Another person was on camera ${s.multiple_faces} time(s) (up to ${s.max_faces} faces).`)
+  if ((s.no_face_seconds ?? 0) >= R.flagNoFaceSec) flag.push(`Face not visible on camera for ${secs(s.no_face_seconds ?? 0)} in total (${s.no_face_events} time(s)).`)
+  else if (s.no_face_events) review.push(`Face not visible on camera ${s.no_face_events} time(s), ${secs(s.no_face_seconds ?? 0)} in total.`)
+  if ((s.camera_off_seconds ?? 0) >= R.flagCameraOffSec) flag.push(`Camera was off for ${secs(s.camera_off_seconds ?? 0)} in total.`)
+  else if (s.camera_off_events) review.push(`Camera was off ${s.camera_off_events} time(s), ${secs(s.camera_off_seconds ?? 0)} in total.`)
+  if ((s.looking_away ?? 0) >= R.reviewLookingAway) review.push(`Looked away from the screen ${s.looking_away} time(s) while not typing.`)
+  if ((s.talking ?? 0) >= R.reviewTalking) review.push(`Talking or speech was picked up ${s.talking} time(s).`)
+  if (s.proctoring_unavailable) review.push('The face / phone check could not run on this computer (photos were still taken).')
+  const st = extras.stills
+  const gapLimit = Math.max(R.flagStillGapSec, Math.round(2.5 * (s.snapshot_interval_s || 60)))
+  if (s.proctored && st && st.longest_gap_s >= gapLimit) {
+    const line = `No camera photo arrived for ${secs(st.longest_gap_s)} at one point (camera blocked or proctoring switched off).`
+    // A wait for re-entry approval also leaves a gap: review rather than flag.
+    if (s.reentries) review.push(line + ' The student also left and re-entered the exam.')
+    else flag.push(line)
+  }
+  if (s.proctored && st && !st.has_registration_photo) review.push('No start photo was saved.')
+
+  // Code that appeared without typing behind it
+  const g = extras.growth
+  if (g) {
+    const grew = g.final_chars - g.starter_chars
+    const explained = (s.keystrokes ?? 0) + (s.pasted_chars ?? 0) + (s.internal_pasted_chars ?? 0) + (s.inserted_chars ?? 0)
+    const unexplained = grew - explained
+    if (grew >= R.growthMinChars && unexplained > 0) {
+      const share = unexplained / grew
+      const line = `About ${unexplained} of the ${grew} characters of new code have no typing or paste behind them (${Math.round(share * 100)}%).`
+      if (share >= R.flagUnexplained && unexplained >= R.flagUnexplainedMinChars) flag.push(line)
+      else if (share >= R.reviewUnexplained) review.push(line)
+    }
+  }
 
   if (flag.length) return { level: 'flagged', reasons: [...flag, ...review] }
   if (review.length) return { level: 'review', reasons: review }

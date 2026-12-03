@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { supabase } from '../lib/supabase'
-import { assessRisk, RISK_BADGE, type IntegritySummary } from '../lib/integrity'
+import { assessRisk, RISK_BADGE, type CodeGrowth, type IntegritySummary, type SnapshotStats } from '../lib/integrity'
+import CameraEvidence from './CameraEvidence'
 import CodeReplay from './CodeReplay'
 
 // Exam sessions and logged attempts (exam_sessions / exam_events), for the
@@ -42,6 +43,15 @@ export const EVENT_LABELS: Record<string, { label: string; tone: 'bad' | 'warn' 
   reentry_requested:     { label: 'Left the exam and asked to re-enter', tone: 'warn' },
   reentry_approved:      { label: 'Re-entry approved by invigilator', tone: 'warn' },
   reentry_denied:        { label: 'Re-entry denied by invigilator', tone: 'bad' },
+  consent_given:         { label: 'Agreed to the integrity notice', tone: 'ok' },
+  proctoring_started:    { label: 'Camera proctoring started', tone: 'ok' },
+  proctoring_unavailable:{ label: 'Face / phone check could not run', tone: 'warn' },
+  camera_off:            { label: 'Camera was off', tone: 'bad' },
+  no_face:               { label: 'Face not visible on camera', tone: 'warn' },
+  multiple_faces:        { label: 'Another person on camera', tone: 'bad' },
+  looking_away:          { label: 'Looked away while not typing', tone: 'warn' },
+  phone_detected:        { label: 'Mobile phone seen on camera', tone: 'bad' },
+  talking:               { label: 'Talking / speech picked up', tone: 'warn' },
   admission_requested:   { label: 'Opened the exam, waiting to be allowed in', tone: 'ok' },
   admitted:              { label: 'Marked present / allowed in by invigilator', tone: 'ok' },
   marked_absent:         { label: 'Marked absent by invigilator', tone: 'warn' },
@@ -62,8 +72,13 @@ export const EVENT_LABELS: Record<string, { label: string; tone: 'bad' | 'warn' 
 
 /** Paste of text the student copied inside the exam itself: normal editing. */
 const isInternalPaste = (e: Pick<ExamEventRow, 'kind' | 'detail'>) => e.kind === 'paste' && e.detail?.internal === true
+const isBlockedPaste = (e: Pick<ExamEventRow, 'kind' | 'detail'>) => e.kind === 'paste' && e.detail?.blocked === true
 const toneOf = (e: Pick<ExamEventRow, 'kind' | 'detail'>) => (isInternalPaste(e) ? 'ok' : eventLabel(e.kind).tone)
-const labelOf = (e: Pick<ExamEventRow, 'kind' | 'detail'>) => (isInternalPaste(e) ? 'Pasted text copied inside the exam' : eventLabel(e.kind).label)
+const labelOf = (e: Pick<ExamEventRow, 'kind' | 'detail'>) =>
+  isInternalPaste(e) ? 'Pasted text copied inside the exam'
+  : isBlockedPaste(e) ? (e.detail?.kind === 'drop' ? 'Drag-and-drop from outside blocked'
+    : e.detail?.kind === 'file_or_image' ? 'Paste of an image / file blocked' : 'Paste from outside blocked')
+  : eventLabel(e.kind).label
 
 function EventDetail({ e }: { e: ExamEventRow }) {
   const d = e.detail || {}
@@ -73,6 +88,12 @@ function EventDetail({ e }: { e: ExamEventRow }) {
     if (n('chars') != null) parts.push(`${n('chars')} chars`)
     if (n('lines') != null) parts.push(`${n('lines')} lines`)
     if (typeof d.file === 'string' && d.file) parts.push(`into ${d.file}`)
+  } else if (['no_face', 'multiple_faces', 'looking_away', 'talking', 'camera_off'].includes(e.kind) && n('duration_ms') != null) {
+    parts.push(`${Math.round(n('duration_ms')! / 1000)} s`)
+    if (n('faces') != null) parts.push(`${n('faces')} faces`)
+  } else if (e.kind === 'phone_detected') {
+    if (typeof d.score === 'number') parts.push(`confidence ${Math.round((d.score as number) * 100)}%`)
+    if (n('duration_ms') != null) parts.push(`${Math.round(n('duration_ms')! / 1000)} s`)
   } else if (e.kind === 'focus_lost' && n('away_ms') != null) {
     parts.push(`away ${Math.round(n('away_ms')! / 1000)} s`)
   } else if (e.kind === 'copy') {
@@ -119,6 +140,8 @@ export default function ExamActivity({ assignmentId, studentId }: { assignmentId
   const [query, setQuery] = useState('')
   const [loading, setLoading] = useState(true)
   const [summary, setSummary] = useState<IntegritySummary | null>(null)
+  const [stillStats, setStillStats] = useState<SnapshotStats | null>(null)
+  const [growth, setGrowth] = useState<CodeGrowth | null>(null)
 
   async function load() {
     let ev = supabase.from('exam_events').select(EVENT_SELECT).order('created_at', { ascending: false }).limit(scoped ? 1000 : 300)
@@ -132,8 +155,16 @@ export default function ExamActivity({ assignmentId, studentId }: { assignmentId
     const sum = scoped
       ? supabase.from('exam_integrity_summary').select('*').eq('assignment_id', assignmentId!).eq('student_id', studentId!).maybeSingle()
       : Promise.resolve({ data: null })
-    const [{ data: e }, { data: s }, { data: su }] = await Promise.all([ev, se, sum])
+    const extra = scoped
+      ? Promise.all([
+          supabase.from('proctoring_snapshot_stats').select('*').eq('assignment_id', assignmentId!).eq('student_id', studentId!).maybeSingle(),
+          supabase.from('submission_code_growth').select('*').eq('assignment_id', assignmentId!).eq('student_id', studentId!).maybeSingle(),
+        ])
+      : Promise.resolve([{ data: null }, { data: null }])
+    const [{ data: e }, { data: s }, { data: su }, [{ data: ps }, { data: gr }]] = await Promise.all([ev, se, sum, extra])
     setSummary((su as IntegritySummary | null) ?? null)
+    setStillStats((ps as SnapshotStats | null) ?? null)
+    setGrowth((gr as CodeGrowth | null) ?? null)
     setEvents((e as unknown as ExamEventRow[]) || [])
     setSessions((s as unknown as SessionRow[]) || [])
     setLoading(false)
@@ -159,7 +190,7 @@ export default function ExamActivity({ assignmentId, studentId }: { assignmentId
   const shownEvents = events.filter(e =>
     (!onlyFlags || toneOf(e) !== 'ok') &&
     (!q || (e.student?.email || '').toLowerCase().includes(q) || (e.student?.uid || '').toLowerCase().includes(q)))
-  const risk = assessRisk(summary)
+  const risk = assessRisk(summary, { stills: stillStats, growth })
 
   if (loading) return <div className="text-sm text-vs-mute">Loading exam activity…</div>
 
@@ -257,6 +288,13 @@ export default function ExamActivity({ assignmentId, studentId }: { assignmentId
             </div>
           )}
       </div>
+
+      {scoped && (summary?.proctored || stillStats) && (
+        <div>
+          <h3 className="text-sm font-semibold mb-2">Camera photos</h3>
+          <CameraEvidence assignmentId={assignmentId!} studentId={studentId!} />
+        </div>
+      )}
 
       {scoped && (
         <div>

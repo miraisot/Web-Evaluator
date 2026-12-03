@@ -6,8 +6,14 @@ re-entry only with invigilator approval,
 blocked-attempt log, admin *Exam security* page; activity tracking (pastes,
 non-typed inserts, copying the problem, time away, typing per minute, extra
 screens, Print Screen), code history with replay, per-submission risk badge
-(Flagged / Review / Clean) with reasons, filter and CSV column. Step 7
-(similarity between students) not started. Thresholds: `src/lib/integrity.ts`.
+(Flagged / Review / Clean) with reasons, filter and CSV column.
+Added 2026-12-03: integrity notice + consent before every exam; outside
+pastes / drops / image pastes blocked; warning after leaving the window;
+second-screen recheck; typed-vs-final code check; repeat-case history across
+exams; optional camera + microphone proctoring (face, other person, looking
+away while not typing, phone, talking, camera-off lock, start photo and
+periodic photos). Step 7 (similarity between students) not started.
+Thresholds: `src/lib/integrity.ts` and `src/lib/proctoring/analyzer.ts`.
 Setup: `seb/README.md` → "Exam lock".
 
 ## 1. What is wrong today (found in the code)

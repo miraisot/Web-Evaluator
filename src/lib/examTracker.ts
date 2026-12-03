@@ -19,6 +19,8 @@ interface TrackedEvent { kind: string; at: string; detail: Detail }
 export interface ExamTracker {
   /** Hook the Monaco editor (large inserts, copies made inside the editor). */
   attachEditor(editor: MonacoEditor): void
+  /** Log an event from elsewhere (camera proctoring) through the same queue. */
+  record(kind: string, detail?: Detail): void
   /** Send everything recorded so far (call before submitting: the server
    *  stops accepting events once the exam session has ended). */
   flushNow(): Promise<void>
@@ -36,9 +38,20 @@ export function startExamTracker(opts: {
   assignmentId: string
   activeFile: () => string
   problemText: () => string
+  /** The student came back after leaving the exam window (for a warning). */
+  onAway?: (ms: number) => void
+  /** A paste or drop from outside the exam was blocked (for a notice). */
+  onBlocked?: (what: 'paste' | 'file' | 'drop') => void
+  /** Exams: block outside pastes / drops. Otherwise they're only logged. */
+  blockOutside?: boolean
 }): ExamTracker {
   const queue: TrackedEvent[] = []
-  const recentCopies: string[] = []      // text copied inside the exam page
+  // Text copied inside the exam page: pasting it is normal editing. Kept for
+  // the browser tab (sessionStorage) so a reload doesn't block it.
+  const copiesKey = `web-eval:copies:${opts.assignmentId}`
+  const recentCopies: string[] = (() => {
+    try { const v = JSON.parse(sessionStorage.getItem(copiesKey) || '[]'); return Array.isArray(v) ? v.filter(x => typeof x === 'string') : [] } catch { return [] }
+  })()
   let keys = 0
   let awaySince: number | null = null
   let lastPasteAt = 0
@@ -66,6 +79,7 @@ export function startExamTracker(opts: {
     if (!t) return
     recentCopies.push(t)
     if (recentCopies.length > 30) recentCopies.shift()
+    try { sessionStorage.setItem(copiesKey, JSON.stringify(recentCopies.map(c => c.slice(0, 20000)))) } catch { /* memory only */ }
   }
   const isInternal = (text: string) => {
     const t = norm(text)
@@ -81,7 +95,10 @@ export function startExamTracker(opts: {
     if (awaySince === null) return
     const away = Date.now() - awaySince
     awaySince = null
-    if (away >= AWAY_MIN_MS) push('focus_lost', { away_ms: Math.round(away) })
+    if (away >= AWAY_MIN_MS) {
+      push('focus_lost', { away_ms: Math.round(away) })
+      opts.onAway?.(away)
+    }
   }
   // Clicking into the preview iframe blurs the window too; hasFocus() stays
   // true then, because focus is still inside this page.
@@ -106,20 +123,57 @@ export function startExamTracker(opts: {
     const inEditor = (e.target as Element | null)?.closest?.('.monaco-editor')
     if (!inEditor) push('copy', { chars: text.length, source: (e.target as Element | null)?.closest?.('[data-exam-problem]') ? 'problem' : 'page', [e.type === 'cut' ? 'cut' : 'copy']: true })
   }
+  // Outside pastes are blocked: only text copied inside this exam (or the
+  // problem's own text) can be pasted. Images and files never. The listener
+  // runs in the capture phase on the document, so the editor never sees a
+  // blocked paste. Blocked attempts are logged with a sample of the text.
+  const blocking = opts.blockOutside === true
+  const block = (e: Event) => { e.preventDefault(); e.stopImmediatePropagation() }
+  const hasFiles = (dt: DataTransfer | null) =>
+    !!dt && (dt.files?.length > 0 || Array.from(dt.types || []).some(t => t === 'Files' || t.startsWith('image/')))
   const onPaste = (e: ClipboardEvent) => {
+    if (blocking && hasFiles(e.clipboardData)) {
+      block(e)
+      push('paste', { blocked: true, internal: false, chars: 0, file: opts.activeFile(), kind: 'file_or_image' })
+      opts.onBlocked?.('file')
+      return
+    }
     let text = ''
     try { text = e.clipboardData?.getData('text/plain') || '' } catch { /* not readable */ }
     if (!text) return
-    lastPasteAt = Date.now()
     const internal = isInternal(text)
-    if (internal ? text.length < 200 : text.length < 15) return
-    push('paste', {
-      chars: text.length,
-      lines: text.split('\n').length,
-      file: opts.activeFile(),
-      internal,
-      sample: text.slice(0, SAMPLE_CHARS),
-    })
+    if (!internal && !blocking) {
+      // Not an exam: allowed, but logged with a sample as before.
+      lastPasteAt = Date.now()
+      if (text.length >= 15) push('paste', { chars: text.length, lines: text.split('\n').length, file: opts.activeFile(), internal: false, sample: text.slice(0, SAMPLE_CHARS) })
+      return
+    }
+    if (!internal) {
+      block(e)
+      push('paste', {
+        blocked: true, internal: false,
+        chars: text.length, lines: text.split('\n').length, file: opts.activeFile(),
+        sample: text.slice(0, SAMPLE_CHARS),
+      })
+      opts.onBlocked?.('paste')
+      return
+    }
+    lastPasteAt = Date.now()
+    if (text.length < 20) return
+    push('paste', { chars: text.length, lines: text.split('\n').length, file: opts.activeFile(), internal: true })
+  }
+  // Drag-and-drop from outside (files, or text from another app) is blocked too.
+  const onDragOver = (e: DragEvent) => { if (blocking && hasFiles(e.dataTransfer)) block(e) }
+  const onDrop = (e: DragEvent) => {
+    if (!blocking) return
+    const dt = e.dataTransfer
+    let text = ''
+    try { text = dt?.getData('text/plain') || '' } catch { /* not readable */ }
+    if (hasFiles(dt) || (text && !isInternal(text))) {
+      block(e)
+      push('paste', { blocked: true, internal: false, chars: text.length, file: opts.activeFile(), kind: 'drop', sample: text.slice(0, SAMPLE_CHARS) })
+      opts.onBlocked?.('drop')
+    }
   }
 
   // --- typing activity --------------------------------------------------------
@@ -132,6 +186,8 @@ export function startExamTracker(opts: {
   document.addEventListener('copy', onCopy)
   document.addEventListener('cut', onCopy)
   document.addEventListener('paste', onPaste, true)
+  document.addEventListener('dragover', onDragOver, true)
+  document.addEventListener('drop', onDrop, true)
   document.addEventListener('keydown', onKeyDown, true)
   document.addEventListener('keyup', onKeyUp, true)
   disposers.push(() => {
@@ -141,6 +197,8 @@ export function startExamTracker(opts: {
     document.removeEventListener('copy', onCopy)
     document.removeEventListener('cut', onCopy)
     document.removeEventListener('paste', onPaste, true)
+    document.removeEventListener('dragover', onDragOver, true)
+    document.removeEventListener('drop', onDrop, true)
     document.removeEventListener('keydown', onKeyDown, true)
     document.removeEventListener('keyup', onKeyUp, true)
   })
@@ -155,12 +213,21 @@ export function startExamTracker(opts: {
   disposers.push(() => { clearInterval(activityTimer); clearInterval(flushTimer); window.removeEventListener('pagehide', onPageHide) })
 
   // Start marker (lets the admin tell "no events" from "not tracked") + screens.
-  const extended = (window.screen as Screen & { isExtended?: boolean }).isExtended
+  const isExtended = () => (window.screen as Screen & { isExtended?: boolean }).isExtended === true
+  let extended = isExtended()
   push('tracker_started', { screens: extended ? 2 : 1, width: window.screen.width, height: window.screen.height })
   if (extended) push('multi_screen', { screens: 2 })
+  // A screen plugged in mid-exam: re-check every 5 s, log each time one appears.
+  const screenTimer = setInterval(() => {
+    const now = isExtended()
+    if (now && !extended) push('multi_screen', { screens: 2 })
+    extended = now
+  }, 5000)
+  disposers.push(() => clearInterval(screenTimer))
   void flush()
 
   return {
+    record(kind, detail = {}) { push(kind, detail) },
     attachEditor(editor) {
       const d1 = editor.onDidChangeModelContent(ev => {
         if (ev.isFlush || ev.isUndoing || ev.isRedoing) return

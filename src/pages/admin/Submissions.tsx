@@ -6,7 +6,7 @@ import { gradeSubmission, sleep } from '../../lib/aiGrade'
 import { fetchAll } from '../../lib/fetchAll'
 import type { Submission, Assignment, Project, Profile, Evaluation, Course, Category, Campus } from '../../lib/types'
 import { COURSES, courseFor, CATEGORIES, categoryFor, CAMPUSES, rubricFor } from '../../lib/types'
-import { assessRisk, RISK_BADGE, summaryKey, type IntegritySummary, type Risk, type RiskLevel } from '../../lib/integrity'
+import { assessRisk, REPEAT_FLAG_THRESHOLD, RISK_BADGE, summaryKey, type CodeGrowth, type IntegritySummary, type Risk, type RiskLevel, type SnapshotStats } from '../../lib/integrity'
 
 const GRADE_INTERVAL_MS = 5000  // 12 RPM — under Gemini free tier 15 RPM
 
@@ -114,7 +114,7 @@ function downloadCsv(filename: string, header: string[], rows: string[][]) {
   URL.revokeObjectURL(url)
 }
 
-async function exportCourse(course: Course, rows: Row[], riskOf: (r: Row) => Risk) {
+async function exportCourse(course: Course, rows: Row[], riskOf: (r: Row) => Risk, flaggedExamsOf: (r: Row) => number) {
   let details: Map<string, EvaluationDetail>
   try {
     details = await loadEvaluationDetails(rows.filter(r => r.evaluation).map(r => r.id))
@@ -129,7 +129,7 @@ async function exportCourse(course: Course, rows: Row[], riskOf: (r: Row) => Ris
     'Project', 'Submitted At', 'Auto-collected',
     ...rubric.flatMap(c => [`${c.label} (/${c.max})`, `${c.label} feedback`]),
     'Total', 'Max', 'Graded At', 'Overall Summary',
-    'Integrity', 'Integrity notes',
+    'Integrity', 'Integrity notes', 'Flagged exams (all)',
   ]
   const data = rows.map(r => {
     const ev = r.evaluation
@@ -156,6 +156,7 @@ async function exportCourse(course: Course, rows: Row[], riskOf: (r: Row) => Ris
       detail?.feedback || '',
       RISK_BADGE[riskOf(r).level].label,
       riskOf(r).level === 'clean' || riskOf(r).level === 'untracked' ? '' : riskOf(r).reasons.join(' '),
+      String(flaggedExamsOf(r)),
     ]
   })
   const stamp = new Date().toISOString().slice(0, 10)
@@ -195,12 +196,23 @@ export default function Submissions() {
   const [cancelGrading, setCancelGrading] = useState(false)
   // Exam integrity: per student + assignment counters (exam_integrity_summary).
   const [summaries, setSummaries] = useState<Map<string, IntegritySummary>>(new Map())
-  const [riskFilter, setRiskFilter] = useState<'all' | RiskLevel>('all')
+  const [riskFilter, setRiskFilter] = useState<'all' | RiskLevel | 'repeat'>('all')
+  // Camera stills per student per exam, and code size vs starter per submission.
+  const [stills, setStills] = useState<Map<string, SnapshotStats>>(new Map())
+  const [growth, setGrowth] = useState<Map<string, CodeGrowth>>(new Map())
   useEffect(() => {
     fetchAll((from, to) => supabase.from('exam_integrity_summary').select('*')
       .order('assignment_id', { ascending: true }).order('student_id', { ascending: true }).range(from, to))
       .then(data => setSummaries(new Map((data as IntegritySummary[] || []).map(s => [summaryKey(s.assignment_id, s.student_id), s]))))
       .catch(e => console.warn('[submissions] integrity summary unavailable:', e))
+    fetchAll((from, to) => supabase.from('proctoring_snapshot_stats').select('*')
+      .order('assignment_id', { ascending: true }).order('student_id', { ascending: true }).range(from, to))
+      .then(data => setStills(new Map((data as SnapshotStats[] || []).map(s => [summaryKey(s.assignment_id, s.student_id), s]))))
+      .catch(e => console.warn('[submissions] camera stats unavailable:', e))
+    fetchAll((from, to) => supabase.from('submission_code_growth').select('*')
+      .order('submission_id', { ascending: true }).range(from, to))
+      .then(data => setGrowth(new Map((data as CodeGrowth[] || []).map(g => [g.submission_id, g]))))
+      .catch(e => console.warn('[submissions] code growth unavailable:', e))
   }, [])
 
   // A failed load shows the error and a Retry button, never an empty list
@@ -224,9 +236,21 @@ export default function Submissions() {
   // Risk per submission, computed once per data load.
   const riskById = useMemo(() => {
     const m = new Map<string, Risk>()
-    for (const r of rows) m.set(r.id, assessRisk(summaries.get(summaryKey(r.assignment_id, r.student_id))))
+    for (const r of rows) {
+      const k = summaryKey(r.assignment_id, r.student_id)
+      m.set(r.id, assessRisk(summaries.get(k), { stills: stills.get(k), growth: growth.get(r.id) }))
+    }
     return m
-  }, [rows, summaries])
+  }, [rows, summaries, stills, growth])
+  // Integrity history: how many of each student's exams are Flagged (all
+  // submissions, not just the ones shown). REPEAT_FLAG_THRESHOLD or more = repeat case.
+  const flaggedByStudent = useMemo(() => {
+    const m = new Map<string, number>()
+    for (const r of rows) if (riskById.get(r.id)?.level === 'flagged') m.set(r.student_id, (m.get(r.student_id) ?? 0) + 1)
+    return m
+  }, [rows, riskById])
+  const flaggedExamsOf = (r: Row) => flaggedByStudent.get(r.student_id) ?? 0
+  const repeatCount = useMemo(() => rows.filter(r => (flaggedByStudent.get(r.student_id) ?? 0) >= REPEAT_FLAG_THRESHOLD).length, [rows, flaggedByStudent])
   const riskOf = (r: Row): Risk => riskById.get(r.id) ?? assessRisk(null)
   const riskCounts = useMemo(() => {
     const c: Record<RiskLevel, number> = { flagged: 0, review: 0, clean: 0, untracked: 0 }
@@ -273,7 +297,8 @@ export default function Submissions() {
     if (courseFilter !== 'all' && courseFor(r.assignment.project.project_type) !== courseFilter) return false
     if (categoryFilter !== 'all' && categoryFor(r.assignment.project) !== categoryFilter) return false
     if (campusFilter !== 'all' && campusKeyFor(r) !== campusFilter) return false
-    if (riskFilter !== 'all' && riskOf(r).level !== riskFilter) return false
+    if (riskFilter === 'repeat') { if (flaggedExamsOf(r) < REPEAT_FLAG_THRESHOLD) return false }
+    else if (riskFilter !== 'all' && riskOf(r).level !== riskFilter) return false
     if (!q) return true
     const hay = [
       r.student?.email, r.student?.full_name, r.student?.uid, r.student?.campus,
@@ -414,6 +439,13 @@ export default function Submissions() {
               {k !== 'all' && <span className="opacity-70"> ({riskCounts[k]})</span>}
             </button>
           ))}
+          <button
+            onClick={() => setRiskFilter('repeat')}
+            title={`Students with ${REPEAT_FLAG_THRESHOLD} or more Flagged exams`}
+            className={`px-2 py-1 rounded border ${riskFilter === 'repeat' ? 'bg-vs-accent text-white border-vs-accent' : 'border-vs-border text-vs-mute hover:text-vs-text'}`}
+          >
+            Repeat cases <span className="opacity-70">({repeatCount})</span>
+          </button>
         </div>
         <div className="flex items-center gap-1 text-xs">
           {(['all', ...CATEGORIES] as CategoryFilter[]).map(e => (
@@ -513,7 +545,7 @@ export default function Submissions() {
                         <span className="opacity-60">·</span>
                         <span>{items.length}</span>
                         <button
-                          onClick={() => void exportCourse(course, items, riskOf)}
+                          onClick={() => void exportCourse(course, items, riskOf, flaggedExamsOf)}
                           className="ml-auto px-2 py-0.5 rounded border border-vs-border normal-case tracking-normal text-vs-mute hover:text-vs-text"
                           title={`Download ${course} rows as CSV`}
                         >
@@ -546,9 +578,16 @@ export default function Submissions() {
                 {(() => {
                   const risk = riskOf(r)
                   return (
-                    <span className={`text-xs px-2 py-1 rounded border ${RISK_BADGE[risk.level].cls}`} title={risk.reasons.join('\n')}>
-                      {RISK_BADGE[risk.level].label}
-                    </span>
+                    <>
+                      {flaggedExamsOf(r) >= REPEAT_FLAG_THRESHOLD && (
+                        <span className="text-xs px-2 py-1 rounded border border-red-500/40 text-red-300" title="Flagged exams for this student across all their submissions">
+                          Flagged in {flaggedExamsOf(r)} exams
+                        </span>
+                      )}
+                      <span className={`text-xs px-2 py-1 rounded border ${RISK_BADGE[risk.level].cls}`} title={risk.reasons.join('\n')}>
+                        {RISK_BADGE[risk.level].label}
+                      </span>
+                    </>
                   )
                 })()}
                 {r.evaluation?.pending_manual ? (

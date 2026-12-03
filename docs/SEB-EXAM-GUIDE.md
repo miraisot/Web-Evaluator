@@ -46,6 +46,9 @@ This guide covers running a first-time exam on **Web Evaluator** inside **Safe E
 - ✋ **If you leave the exam** (SEB closed, laptop restarted or died), you can only continue after the invigilator approves it. Open the exam again, raise your hand, and stay on the "Waiting for the invigilator" screen: it continues by itself. Your work up to the last autosave is kept.
 - ❌ Downloads, printing, developer console, back/forward navigation and spell-check are disabled.
 - The **timer ("Time left")** is shown in the header. **Your work auto-submits when time ends.**
+- 📝 **Before the exam opens** you see an integrity notice and must tick "I agree". Camera-proctored exams also check your camera and take a start photo.
+- 🚫 **Pasting from outside the exam is blocked** (images, files and drag-and-drop too). Pasting text you copied inside your own exam works normally.
+- 📷 **Camera-proctored exams:** keep your face in view, stay alone, keep your phone away and don't talk. Your camera is checked on your laptop; only alerts and small photos are saved (no video or audio). If your camera stops, the exam is hidden until you turn it back on.
 - 👁 **Your exam activity is recorded** ("● Activity recorded" in the header): text pasted from outside the exam, code that appears without being typed, copying the problem text, time spent outside the exam window, typing activity, extra screens, and snapshots of your code as it grows. Invigilators review this after the exam. Copying and pasting *within* your own exam code is normal and is not counted against you.
 
 ### A4. While solving

@@ -136,6 +136,9 @@ export interface SebConfig {
   browser_exam_keys: string[]
   // Public IP ranges (CIDR) the exam may be started from. Empty = any network.
   allowed_ip_ranges: string[]
+  /** Camera + microphone proctoring for exams locked to this config. */
+  proctoring_enabled: boolean
+  snapshot_interval_s: number
   created_at: string
 }
 

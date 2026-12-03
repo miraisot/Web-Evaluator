@@ -20,6 +20,8 @@ export default function ExamSecurity() {
   const [nets, setNets] = useState('')
   const [editNets, setEditNets] = useState<{ id: string; text: string } | null>(null)
   const [busy, setBusy] = useState(false)
+  const [camOn, setCamOn] = useState(false)
+  const [camInterval, setCamInterval] = useState(60)
 
   async function load() {
     const { data } = await supabase.from('seb_configs').select('*').order('created_at', { ascending: false })
@@ -48,6 +50,7 @@ export default function ExamSecurity() {
     setBusy(true)
     const { error } = await supabase.from('seb_configs').insert({
       name: name.trim() || 'Exam', config_keys: keys, browser_exam_keys: bekList, allowed_ip_ranges: netList.cidrs,
+      proctoring_enabled: camOn, snapshot_interval_s: Math.min(600, Math.max(20, Math.round(camInterval) || 60)),
     })
     setBusy(false)
     if (error) return alert(error.message)
@@ -62,6 +65,13 @@ export default function ExamSecurity() {
     const { error } = await supabase.from('seb_configs').update({ allowed_ip_ranges: netList.cidrs }).eq('id', editNets.id)
     if (error) return alert(error.message)
     setEditNets(null)
+    void load()
+  }
+
+  async function setCamera(c: SebConfig, on: boolean) {
+    if (on && !confirm(`Turn on camera + microphone proctoring for "${c.name}"? Students taking these exams must allow the camera and microphone, and the .seb file must allow them too (see seb/README.md).`)) return
+    const { error } = await supabase.from('seb_configs').update({ proctoring_enabled: on }).eq('id', c.id)
+    if (error) return alert(error.message)
     void load()
   }
 
@@ -109,6 +119,24 @@ export default function ExamSecurity() {
               (not from home or a phone hotspot). See <code>seb/README.md</code> → "Allowed networks".
             </div>
           </div>
+          <div className="space-y-1">
+            <label className="flex items-center gap-2 text-sm">
+              <input type="checkbox" checked={camOn} onChange={e => setCamOn(e.target.checked)} />
+              Camera + microphone proctoring
+            </label>
+            {camOn && (
+              <label className="flex items-center gap-2 text-xs text-vs-mute">
+                Photo every
+                <input type="number" min={20} max={600} className="input w-20 text-xs" value={camInterval}
+                  onChange={e => setCamInterval(Number(e.target.value))} />
+                seconds
+              </label>
+            )}
+            <div className="text-[11px] text-vs-mute">
+              For exams taken outside the exam room. Checks on the student's laptop for: face not visible, another
+              person, looking away while not typing, a phone, talking. Saves small photos, not video or audio.
+            </div>
+          </div>
           <button className="btn w-full" disabled={busy}>{busy ? '…' : 'Add config'}</button>
         </form>
 
@@ -143,11 +171,17 @@ export default function ExamSecurity() {
                       : <span className="font-sans">Any network</span>}
                   </div>
                 )}
+                <div className={`text-xs ${c.proctoring_enabled ? 'text-amber-300' : 'text-vs-mute'}`}>
+                  {c.proctoring_enabled ? `Camera proctoring on · photo every ${c.snapshot_interval_s} s` : 'No camera proctoring'}
+                </div>
               </div>
               <div className="flex flex-col items-end gap-1 shrink-0">
                 {editNets?.id !== c.id && (
                   <button className="btn-ghost text-xs" onClick={() => setEditNets({ id: c.id, text: (c.allowed_ip_ranges ?? []).join('\n') })}>Edit networks</button>
                 )}
+                <button className="btn-ghost text-xs" onClick={() => void setCamera(c, !c.proctoring_enabled)}>
+                  {c.proctoring_enabled ? 'Turn camera off' : 'Turn camera on'}
+                </button>
                 <button className="btn-ghost text-red-400" onClick={() => void remove(c)}>Delete</button>
               </div>
             </div>

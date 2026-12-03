@@ -72,3 +72,5 @@ supabase/.temp/
 HANDOFF.md 
 
 .claude/
+# MediaPipe runtime, copied from node_modules at dev/build (scripts/copy-mediapipe-wasm.mjs)
+public/mediapipe/
