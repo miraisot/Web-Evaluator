@@ -118,7 +118,7 @@ export default function ExamStartCheck({ assignmentId, studentId, title, proctor
         done = true
         if (timer) clearInterval(timer)
         setCamStatus('Taking your start photo…')
-        try { await uploadStill(assignmentId, studentId, v, 'registration') } catch { /* routine stills follow */ }
+        try { await uploadStill(assignmentId, studentId, v, 'registration') } catch { /* not fatal: the exam can still start */ }
         if (!cancelled) { handedOff = true; onReady(stream) }
       }
     })()

@@ -90,7 +90,7 @@ export const RISK_RULES = {
   flagCameraOffSec: 60,
   reviewLookingAway: 3,
   reviewTalking: 2,
-  flagStillGapSec: 300,       // no photo for 5 min (or 2.5 photo intervals, if longer)
+  flagStillGapSec: 300,       // older exams with timed photos: no photo for 5 min (or 2.5 intervals)
   // Code that appeared beyond what was typed / pasted / inserted (item: code growth)
   growthMinChars: 800,        // ignore small differences (auto-closing brackets, etc.)
   reviewUnexplained: 0.4,     // share of the new code with no typing behind it
@@ -148,10 +148,13 @@ export function assessRisk(s: IntegritySummary | null | undefined, extras: RiskE
   else if (s.camera_off_events) review.push(`Camera was off ${s.camera_off_events} time(s), ${secs(s.camera_off_seconds ?? 0)} in total.`)
   if ((s.looking_away ?? 0) >= R.reviewLookingAway) review.push(`Looked away from the screen ${s.looking_away} time(s) while not typing.`)
   if ((s.talking ?? 0) >= R.reviewTalking) review.push(`Talking or speech was picked up ${s.talking} time(s).`)
-  if (s.proctoring_unavailable) review.push('The face / phone check could not run on this computer (photos were still taken).')
+  if (s.proctoring_unavailable) review.push('The face / phone check could not run on this computer (camera-off checks still ran).')
   const st = extras.stills
-  const gapLimit = Math.max(R.flagStillGapSec, Math.round(2.5 * (s.snapshot_interval_s || 60)))
-  if (s.proctored && st && st.longest_gap_s >= gapLimit) {
+  // Only exams that took timed photos (interval_s > 0, older exams) can have a
+  // meaningful photo gap; newer exams take photos only at alerts.
+  const interval = s.snapshot_interval_s ?? 0
+  const gapLimit = Math.max(R.flagStillGapSec, Math.round(2.5 * interval))
+  if (s.proctored && st && interval > 0 && st.longest_gap_s >= gapLimit) {
     const line = `No camera photo arrived for ${secs(st.longest_gap_s)} at one point (camera blocked or proctoring switched off).`
     // A wait for re-entry approval also leaves a gap: review rather than flag.
     if (s.reentries) review.push(line + ' The student also left and re-entered the exam.')

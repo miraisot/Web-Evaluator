@@ -4,8 +4,9 @@
 // laptop): FaceLandmarker for faces / head turn / gaze / mouth, and an
 // ObjectDetector limited to "cell phone". A Web Audio analyser for speech.
 // The decisions are in ./analyzer.ts. Stills (JPEG, 320x240) go to the private
-// `proctoring` bucket: one every `snapshotIntervalS`, plus one when an alert
-// starts. If the models can't load, stills and camera-off detection still run.
+// `proctoring` bucket only when an alert starts and when the camera comes back
+// on (plus the start photo from the pre-exam check); no timed photos, to save
+// storage. If the models can't load, camera-off detection still runs.
 
 import { FaceLandmarker, FilesetResolver, ObjectDetector } from '@mediapipe/tasks-vision'
 import { supabase } from '../supabase'
@@ -227,8 +228,10 @@ export function startMonitor(o: MonitorOptions): Monitor {
     })
   }
   const timer = setInterval(tick, FACE_EVERY_MS)
-  const stillTimer = setInterval(() => { if (cameraState === 'on') void snapshot('routine') }, Math.max(20, o.snapshotIntervalS) * 1000)
-  o.record('proctoring_started', { camera: true, interval_s: o.snapshotIntervalS } as unknown as Record<string, boolean>)
+  // No routine (timed) photos: only the start photo, alert photos and
+  // camera-restored photos are taken. interval_s 0 tells the risk badge to
+  // skip the photo-gap check for this exam.
+  o.record('proctoring_started', { camera: true, interval_s: 0 } as unknown as Record<string, boolean>)
 
   return {
     replaceStream(s) {
@@ -247,7 +250,7 @@ export function startMonitor(o: MonitorOptions): Monitor {
       if (opts?.releaseCamera) stream.getTracks().forEach(t => t.stop())
       if (stopped) return
       stopped = true
-      clearInterval(timer); clearInterval(stillTimer)
+      clearInterval(timer)
       document.removeEventListener('keydown', onKey, true)
       analyzer.flush(performance.now())
       if (offSince !== null) o.record('camera_off', { duration_ms: Math.round(performance.now() - offSince) })
