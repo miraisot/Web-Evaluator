@@ -123,11 +123,26 @@ export interface Assignment {
   /** True = hidden until an invigilator marks the student Present (exam_attendance). */
   require_admission?: boolean
   /**
+   * With require_admission: true = attendance is taken DURING the exam
+   * (students start at once; only students marked Present are counted).
+   * Absent until supabase/migration_attendance_during.sql has run.
+   */
+  attendance_during?: boolean
+  /**
    * True = students can see their marks on the results page. Absent until
    * supabase/migration_results_release.sql has run; absent counts as hidden.
    */
   results_released?: boolean
 }
+
+/** How an assignment takes attendance (require_admission + attendance_during). */
+export type AttendanceMode = 'off' | 'before' | 'during'
+export function attendanceModeOf(a: Pick<Assignment, 'require_admission' | 'attendance_during'>): AttendanceMode {
+  if (!a.require_admission) return 'off'
+  return a.attendance_during ? 'during' : 'before'
+}
+/** A student's attendance in a "during" exam, as the database reports it. */
+export type MyAttendance = 'unmarked' | 'present' | 'absent'
 
 export interface SebConfig {
   id: string

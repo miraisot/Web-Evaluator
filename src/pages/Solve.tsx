@@ -14,13 +14,14 @@ import QuizTaker from '../components/QuizTaker'
 import { isAnswered, normalizeQuiz } from '../lib/quiz'
 import { gradeSubmission } from '../lib/aiGrade'
 import { exitExam, inSafeExamBrowser } from '../lib/seb'
-import { examHeartbeat, openExamSession, reentryStatus, requestAdmission } from '../lib/examGate'
+import { attendanceCheckin, examHeartbeat, myAttendance, openExamSession, reentryStatus, requestAdmission } from '../lib/examGate'
 import { GATE_MESSAGES, type GateFailure } from '../lib/examSession'
 import { startExamTracker, type ExamTracker } from '../lib/examTracker'
 import ExamStartCheck, { type ProctoringSettings } from '../components/ExamStartCheck'
 import ProctoringPanel, { type ProctoringPanelHandle } from '../components/ProctoringPanel'
-import type { Assignment, FileMap, Project, ProjectAsset, ProjectType } from '../lib/types'
-import { categoryFor } from '../lib/types'
+import type { Assignment, FileMap, MyAttendance, Project, ProjectAsset, ProjectType } from '../lib/types'
+import { attendanceModeOf, categoryFor } from '../lib/types'
+import AttendanceBadge, { attendanceSentence } from '../components/AttendanceBadge'
 // Bundled reference docs served from inside the app so they work under
 // Safe Exam Browser without widening the URL allow-list.
 import reactReferenceMd from '../docs/react-reference.md?raw'
@@ -99,6 +100,8 @@ export default function Solve() {
   const [submitting, setSubmitting] = useState(false)
   const [remaining, setRemaining] = useState<string>('')
   const [alreadySubmittedAt, setAlreadySubmittedAt] = useState<string | null>(null)
+  // "During" attendance: this student's mark, from the database (null = not loaded / not a during exam).
+  const [myAtt, setMyAtt] = useState<MyAttendance | null>(null)
   const [problemOpen, setProblemOpen] = useState(false)   // fullscreen reader
   const [problemCollapsed, setProblemCollapsed] = useState(false)
   const [assetsCollapsed, setAssetsCollapsed] = useState(false)
@@ -203,15 +206,23 @@ export default function Solve() {
         .maybeSingle()
       if (existing) {
         setAssignment(row)
+        if (attendanceModeOf(row) === 'during') {
+          void myAttendance(row.id).then(m => setMyAtt(m.get(row.id) ?? null))
+        }
         setAlreadySubmittedAt((existing as { submitted_at: string }).submitted_at)
         setLoading(false)
         return
       }
 
       const windowOpen = Date.now() >= startsMs && Date.now() <= new Date(row.ends_at).getTime()
+      // Attendance during the exam: never blocks. Records that the student
+      // opened it (shown on the invigilator's sheet) and reads their mark.
+      if (attendanceModeOf(row) === 'during' && windowOpen) {
+        void attendanceCheckin(row.id).then(s => { if (s) setMyAtt(s) })
+      }
       // Invigilator admission: the exam stays hidden until the student is
       // marked Present on the attendance sheet (checked by the database too).
-      if (row.require_admission && windowOpen) {
+      if (attendanceModeOf(row) === 'before' && windowOpen) {
         const st = await requestAdmission(row.id)
         if (st === 'waiting' || st === 'absent') {
           setGateError(st === 'absent' ? 'marked_absent' : 'awaiting_admission'); setLoading(false); return
@@ -435,6 +446,22 @@ export default function Solve() {
     const t = setInterval(check, 4000)
     return () => { stopped = true; clearInterval(t) }
   }, [gateError, assignmentId])
+
+  // Attendance during the exam: refresh the student's mark every 10 s so the
+  // badge changes soon after the invigilator marks them.
+  const duringExam = Boolean(assignment) && attendanceModeOf(assignment!) === 'during'
+  useEffect(() => {
+    if (!duringExam || !assignmentId || gateError || err) return
+    let stopped = false
+    const check = async () => {
+      if (document.hidden) return
+      const m = await myAttendance(assignmentId)
+      if (!stopped && m.has(assignmentId)) setMyAtt(m.get(assignmentId)!)
+    }
+    void check()
+    const t = setInterval(check, 10_000)
+    return () => { stopped = true; clearInterval(t) }
+  }, [duringExam, assignmentId, gateError, err])
 
   // Activity tracking (pastes, focus loss, typing…) while the exam is open and
   // not yet submitted. See src/lib/examTracker.ts.
@@ -836,12 +863,13 @@ export default function Solve() {
     localStorage.removeItem(draftKey(assignment.id))
     await supabase.from('submission_drafts').delete()
       .eq('assignment_id', assignment.id).eq('student_id', profile.id)
+    const attNote = duringExam ? `\n\n${attendanceSentence(myAtt ?? 'unmarked')}` : ''
     if (inSafeExamBrowser()) {
-      alert('Submitted! Safe Exam Browser will now close.')
+      alert(`Submitted!${attNote}\n\nSafe Exam Browser will now close.`)
       await exitExam()
       return
     }
-    alert('Submitted!')
+    alert(`Submitted!${attNote}`)
     nav('/')
   }
 
@@ -887,6 +915,12 @@ export default function Solve() {
             <span className="text-vs-text">{new Date(alreadySubmittedAt).toLocaleString()}</span>.
             Only one submission per assignment is allowed.
           </p>
+          {duringExam && (
+            <div className="flex flex-col items-center gap-1">
+              <AttendanceBadge status={myAtt ?? 'unmarked'} />
+              <p className="text-xs text-vs-mute">{attendanceSentence(myAtt ?? 'unmarked')}</p>
+            </div>
+          )}
           {inSafeExamBrowser()
             ? <button className="btn" onClick={() => void exitExam()}>Exit exam</button>
             : <Link to="/" className="btn inline-block">Back to home</Link>}
@@ -943,8 +977,14 @@ export default function Solve() {
           <img src="/mirai-icon.svg" alt="Mirai" className="h-6 w-6 rounded" />
           <Link to="/" className="text-vs-mute hover:text-vs-text">← Back</Link>
           <span className="font-medium truncate max-w-md">{assignment.project.title}</span>
+          {duringExam && (
+            <span className="text-xs text-vs-mute truncate" title="Show this to the invigilator for attendance">
+              {profile?.full_name || profile?.email}{profile?.uid ? <> · <span className="font-mono text-vs-text">{profile.uid}</span></> : null}
+            </span>
+          )}
         </div>
         <div className="flex items-center gap-4">
+          {duringExam && <AttendanceBadge status={myAtt ?? 'unmarked'} />}
           {assignment.project.expected_output_url && (
             <button
               className="btn-ghost"
@@ -990,6 +1030,12 @@ export default function Solve() {
           </button>
         </div>
       </header>
+
+      {duringExam && myAtt === 'absent' && (
+        <div className="shrink-0 px-4 py-2 text-sm bg-red-900/30 border-b border-red-700/60 text-red-200">
+          🔴 {attendanceSentence('absent')} Your work is still being saved.
+        </div>
+      )}
 
       {/* Already-closed banner (opened a stale link after deadline) */}
       {remaining === 'Time up' && !autoSubmitted && new Date(assignment.ends_at).getTime() < Date.now() - 31_000 && (
