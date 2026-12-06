@@ -14,6 +14,14 @@ export function inSafeExamBrowser(): boolean {
   return 'SafeExamBrowser' in window || /\bSEB\//.test(navigator.userAgent)
 }
 
+// After submitting: show the "Exam finished" page (SEB quits there if its
+// .seb file has the quit URL). The student stays signed in, so its back
+// button returns to their list without signing in again.
+export function showExamDone() {
+  forgetExamTokens()
+  window.location.assign(EXAM_DONE_PATH)
+}
+
 // Sign out on this device only, then load the quit URL so SEB closes.
 export async function exitExam() {
   forgetExamTokens()

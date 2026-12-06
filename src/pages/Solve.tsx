@@ -13,7 +13,7 @@ import FileTree from '../components/FileTree'
 import QuizTaker from '../components/QuizTaker'
 import { isAnswered, normalizeQuiz } from '../lib/quiz'
 import { gradeSubmission } from '../lib/aiGrade'
-import { exitExam, inSafeExamBrowser } from '../lib/seb'
+import { exitExam, inSafeExamBrowser, showExamDone } from '../lib/seb'
 import { attendanceCheckin, examHeartbeat, myAttendance, openExamSession, reentryStatus, requestAdmission } from '../lib/examGate'
 import { GATE_MESSAGES, type GateFailure } from '../lib/examSession'
 import { startExamTracker, type ExamTracker } from '../lib/examTracker'
@@ -865,8 +865,10 @@ export default function Solve() {
       .eq('assignment_id', assignment.id).eq('student_id', profile.id)
     const attNote = duringExam ? `\n\n${attendanceSentence(myAtt ?? 'unmarked')}` : ''
     if (inSafeExamBrowser()) {
-      alert(`Submitted!${attNote}\n\nSafe Exam Browser will now close.`)
-      await exitExam()
+      // Stay signed in: the "Exam finished" screen has a back button to the
+      // list, so a second test can be started without signing in again.
+      alert(`Submitted!${attNote}`)
+      showExamDone()
       return
     }
     alert(`Submitted!${attNote}`)
@@ -922,7 +924,12 @@ export default function Solve() {
             </div>
           )}
           {inSafeExamBrowser()
-            ? <button className="btn" onClick={() => void exitExam()}>Exit exam</button>
+            ? (
+              <div className="flex justify-center gap-2">
+                <Link to="/" className="btn-ghost inline-block">← Back to my assignments</Link>
+                <button className="btn" onClick={() => void exitExam()}>Exit exam</button>
+              </div>
+            )
             : <Link to="/" className="btn inline-block">Back to home</Link>}
         </div>
       </div>

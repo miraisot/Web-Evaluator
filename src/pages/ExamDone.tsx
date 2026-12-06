@@ -20,6 +20,11 @@ export default function ExamDone() {
         ) : (
           <p className="text-sm text-vs-mute">You can close this window.</p>
         )}
+        {/* Another test to take: back to the list (still signed in). */}
+        <div className="pt-1 space-y-1">
+          <button className="btn" onClick={() => window.location.assign('/')}>← Back to my assignments</button>
+          <p className="text-[11px] text-vs-mute">Have another test? Go back and open it.</p>
+        </div>
       </div>
     </div>
   )
