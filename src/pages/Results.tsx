@@ -6,6 +6,8 @@ import BrandLogo from '../components/BrandLogo'
 import Markdown from '../components/Markdown'
 import { decodeChoice, isCodeQuestion, normalizeQuiz, questionKind, QUESTION_KIND_LABEL } from '../lib/quiz'
 import type { Assignment, Evaluation, FileMap, Project } from '../lib/types'
+import { attendanceModeOf } from '../lib/types'
+import { myAttendance } from '../lib/examGate'
 
 // Student's own result for one assignment. Read-only: this page only reads
 // rows the student could already read (their submission and its grade) and
@@ -28,6 +30,7 @@ type State =
   | { kind: 'error'; message: string }
   | { kind: 'not_released'; title: string }
   | { kind: 'not_submitted'; title: string }
+  | { kind: 'not_counted'; title: string; absent: boolean }
   | { kind: 'not_graded'; title: string; submittedAt: string }
   | { kind: 'ok'; row: Row; submittedAt: string; files: FileMap; ev: Evaluation }
 
@@ -65,6 +68,14 @@ export default function Results() {
       if (!s) return setState({ kind: 'not_submitted', title })
       const sub = s as { id: string; files: FileMap; submitted_at: string }
 
+      // Attendance during the exam: only Present submissions count. The
+      // database also hides the grade otherwise; this explains why.
+      if (attendanceModeOf(row) === 'during') {
+        const att = (await myAttendance(row.id)).get(row.id) ?? 'unmarked'
+        if (!alive) return
+        if (att !== 'present') return setState({ kind: 'not_counted', title, absent: att === 'absent' })
+      }
+
       const { data: e, error: eErr } = await supabase
         .from('evaluations')
         .select('*')
@@ -91,6 +102,11 @@ export default function Results() {
           <Notice title={state.title} text="Results for this assignment have not been released yet. Your teacher will release them after checking." />
         )}
         {state.kind === 'not_submitted' && <Notice title={state.title} text="You did not submit this assignment." />}
+        {state.kind === 'not_counted' && (
+          <Notice title={state.title} text={state.absent
+            ? '🔴 You were marked absent for this exam, so your submission was not counted. If you were in the exam room, contact your teacher.'
+            : '🟡 Your attendance was not marked for this exam, so your submission was not counted. If you were in the exam room, contact your teacher.'} />
+        )}
         {state.kind === 'not_graded' && (
           <Notice title={state.title} text={`Submitted on ${new Date(state.submittedAt).toLocaleString()}. It has not been graded yet.`} />
         )}

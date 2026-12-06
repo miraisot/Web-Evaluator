@@ -2,6 +2,7 @@ import { supabase } from './supabase'
 import {
   NONCE_PARAM, readSebKeys, rememberExamToken, setExamToken, storedExamToken, type GateFailure,
 } from './examSession'
+import type { MyAttendance } from './types'
 
 export type GateResult =
   | { ok: true; required: boolean }
@@ -97,6 +98,30 @@ export async function requestAdmission(assignmentId: string): Promise<string | n
   const { data, error } = await supabase.rpc('request_exam_admission', { p_assignment: assignmentId })
   if (error || !data) return null
   return (data as { status?: string }).status ?? null
+}
+
+/**
+ * "During" attendance: records that the student opened the exam (never
+ * blocks) and returns unmarked | present | absent, or null on any other
+ * answer / network error.
+ */
+export async function attendanceCheckin(assignmentId: string): Promise<MyAttendance | null> {
+  const { data, error } = await supabase.rpc('exam_attendance_checkin', { p_assignment: assignmentId })
+  if (error || !data) return null
+  const s = (data as { status?: string }).status
+  return s === 'unmarked' || s === 'present' || s === 'absent' ? s : null
+}
+
+/**
+ * The signed-in student's attendance in "during" exams, by assignment id.
+ * Pass an id for one exam. Empty map on error or before the migration ran.
+ */
+export async function myAttendance(assignmentId?: string): Promise<Map<string, MyAttendance>> {
+  const { data, error } = await supabase.rpc('my_exam_attendance', assignmentId ? { p_assignment: assignmentId } : {})
+  const out = new Map<string, MyAttendance>()
+  if (error || !data) return out
+  for (const r of data as { assignment_id: string; status: MyAttendance }[]) out.set(r.assignment_id, r.status)
+  return out
 }
 
 /** Status of this student's re-entry request: none | pending | approved | denied | used. */

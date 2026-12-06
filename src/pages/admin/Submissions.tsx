@@ -93,6 +93,20 @@ async function loadEvaluationDetails(submissionIds: string[]): Promise<Map<strin
   return out
 }
 
+// Attendance per submission for exams that take attendance during the exam
+// (view submission_attendance; empty before migration_attendance_during.sql).
+// A submission not in the map always counts.
+type SubAttendance = { attendance: 'present' | 'absent' | 'unmarked'; counted: boolean }
+async function loadSubmissionAttendance(): Promise<Map<string, SubAttendance>> {
+  const data = await fetchAll((from, to) => supabase.from('submission_attendance')
+    .select('submission_id, attendance, counted')
+    .order('submission_id', { ascending: true }).range(from, to))
+  return new Map((data as (SubAttendance & { submission_id: string })[] || []).map(r => [r.submission_id, r]))
+}
+const ATTENDANCE_TEXT: Record<SubAttendance['attendance'], string> = {
+  present: 'Present', absent: 'Absent', unmarked: 'Not marked',
+}
+
 const UNASSIGNED_CAMPUS = '(no campus)'
 type CampusKey = Campus | typeof UNASSIGNED_CAMPUS
 
@@ -114,7 +128,7 @@ function downloadCsv(filename: string, header: string[], rows: string[][]) {
   URL.revokeObjectURL(url)
 }
 
-async function exportCourse(course: Course, rows: Row[], riskOf: (r: Row) => Risk, flaggedExamsOf: (r: Row) => number) {
+async function exportCourse(course: Course, rows: Row[], riskOf: (r: Row) => Risk, flaggedExamsOf: (r: Row) => number, attendanceOf: (r: Row) => SubAttendance | undefined) {
   let details: Map<string, EvaluationDetail>
   try {
     details = await loadEvaluationDetails(rows.filter(r => r.evaluation).map(r => r.id))
@@ -126,7 +140,7 @@ async function exportCourse(course: Course, rows: Row[], riskOf: (r: Row) => Ris
   const rubric = rubricFor(sample?.assignment.project.project_type)
   const header = [
     'Student Name', 'UID', 'Email', 'Campus', 'Section', 'Semester',
-    'Project', 'Submitted At', 'Auto-collected',
+    'Project', 'Submitted At', 'Auto-collected', 'Attendance', 'Counted',
     ...rubric.flatMap(c => [`${c.label} (/${c.max})`, `${c.label} feedback`]),
     'Total', 'Max', 'Graded At', 'Overall Summary',
     'Integrity', 'Integrity notes', 'Flagged exams (all)',
@@ -146,6 +160,8 @@ async function exportCourse(course: Course, rows: Row[], riskOf: (r: Row) => Ris
       r.assignment.project.title,
       new Date(r.submitted_at).toISOString(),
       r.auto_collected ? 'yes' : '',
+      attendanceOf(r) ? ATTENDANCE_TEXT[attendanceOf(r)!.attendance] : '',
+      attendanceOf(r) && !attendanceOf(r)!.counted ? 'No' : 'Yes',
       ...rubric.flatMap(c => [
         scores[c.key] != null ? String(scores[c.key]) : '',
         fbc[c.key] || '',
@@ -215,6 +231,10 @@ export default function Submissions() {
       .catch(e => console.warn('[submissions] code growth unavailable:', e))
   }, [])
 
+  // Attendance (during-exam mode). Reloaded with the list.
+  const [subAttendance, setSubAttendance] = useState<Map<string, SubAttendance>>(new Map())
+  const attendanceOf = (r: Row) => subAttendance.get(r.id)
+
   // A failed load shows the error and a Retry button, never an empty list
   // that looks like "no submissions".
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -230,6 +250,9 @@ export default function Submissions() {
         if (!cancelled) setLoadError((e as Error).message || 'Unknown error')
       })
       .finally(() => { if (!cancelled) setLoading(false) })
+    loadSubmissionAttendance()
+      .then(m => { if (!cancelled) setSubAttendance(m) })
+      .catch(e => console.warn('[submissions] attendance unavailable:', e))
     return () => { cancelled = true }
   }, [reloadKey])
 
@@ -545,7 +568,7 @@ export default function Submissions() {
                         <span className="opacity-60">·</span>
                         <span>{items.length}</span>
                         <button
-                          onClick={() => void exportCourse(course, items, riskOf, flaggedExamsOf)}
+                          onClick={() => void exportCourse(course, items, riskOf, flaggedExamsOf, attendanceOf)}
                           className="ml-auto px-2 py-0.5 rounded border border-vs-border normal-case tracking-normal text-vs-mute hover:text-vs-text"
                           title={`Download ${course} rows as CSV`}
                         >
@@ -575,6 +598,16 @@ export default function Submissions() {
                 </div>
               </div>
               <div className="flex items-center gap-3 shrink-0">
+                {(() => {
+                  const att = attendanceOf(r)
+                  if (!att) return null
+                  return att.counted
+                    ? <span className="text-xs px-2 py-1 rounded border border-emerald-500/30 text-emerald-300" title="Attendance taken during the exam: marked Present">Present · counted</span>
+                    : <span className="text-xs px-2 py-1 rounded border border-red-500/40 bg-red-500/10 text-red-300"
+                        title="Attendance taken during the exam: only students marked Present are counted. Correct the mark on Exam security → Attendance if needed.">
+                        Not counted ({att.attendance === 'absent' ? 'absent' : 'not marked'})
+                      </span>
+                })()}
                 {(() => {
                   const risk = riskOf(r)
                   return (

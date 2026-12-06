@@ -4,7 +4,9 @@ import { supabase } from '../lib/supabase'
 import { fetchAll } from '../lib/fetchAll'
 import { useAuth } from '../lib/auth'
 import BrandLogo from '../components/BrandLogo'
-import type { Assignment, Project } from '../lib/types'
+import AttendanceBadge from '../components/AttendanceBadge'
+import { myAttendance } from '../lib/examGate'
+import type { Assignment, MyAttendance, Project } from '../lib/types'
 
 // project is null until the assignment opens: the database hides it so the
 // problem can't be read early.
@@ -18,6 +20,7 @@ export default function Home() {
   const [submittedAt, setSubmittedAt] = useState<Record<string, string>>({})
   const [loading, setLoading] = useState(true)
   const [filter, setFilter] = useState<Filter>('new')
+  const [attendance, setAttendance] = useState<Map<string, MyAttendance>>(new Map())
 
   useEffect(() => {
     (async () => {
@@ -37,6 +40,8 @@ export default function Home() {
           .range(from, to)).catch(() => []),
       ])
       setRows((a as unknown as Row[]) || [])
+      // Attendance for exams that take it during the exam (empty before the migration).
+      setAttendance(await myAttendance())
       const map: Record<string, string> = {}
       for (const row of (s as { assignment_id: string; submitted_at: string }[] | null) || []) {
         map[row.assignment_id] = row.submitted_at
@@ -147,6 +152,9 @@ export default function Home() {
                         <div className="text-xs text-emerald-400 mt-1">
                           ✓ Submitted on {new Date(submitted).toLocaleString()}
                         </div>
+                      )}
+                      {attendance.has(r.id) && !upcoming && (
+                        <div className="mt-1"><AttendanceBadge status={attendance.get(r.id)!} /></div>
                       )}
                     </div>
                     <div className="shrink-0">

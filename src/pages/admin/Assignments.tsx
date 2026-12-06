@@ -1,10 +1,28 @@
 import { FormEvent, useEffect, useMemo, useState } from 'react'
 import { supabase } from '../../lib/supabase'
 import { fetchAll } from '../../lib/fetchAll'
-import type { Assignment, Project, Category, Course, Campus, SebConfig } from '../../lib/types'
-import { CATEGORIES, categoryFor, COURSES, courseFor, CAMPUSES, BATCHES } from '../../lib/types'
+import type { Assignment, AttendanceMode, Project, Category, Course, Campus, SebConfig } from '../../lib/types'
+import { attendanceModeOf, CATEGORIES, categoryFor, COURSES, courseFor, CAMPUSES, BATCHES } from '../../lib/types'
 
 type Row = Assignment & { project: Pick<Project, 'title' | 'project_type' | 'category'> }
+
+// Columns for an attendance mode. attendance_during is only written when the
+// database has it (migration_attendance_during.sql) or "During" is picked, so
+// assigning keeps working before that migration has run.
+function attendancePatch(mode: AttendanceMode, hasDuringColumn: boolean): { require_admission: boolean; attendance_during?: boolean } {
+  return {
+    require_admission: mode !== 'off',
+    ...(hasDuringColumn || mode === 'during' ? { attendance_during: mode === 'during' } : {}),
+  }
+}
+const DURING_MIGRATION_MSG = 'The database does not support attendance during the exam yet. '
+  + 'Run supabase/migration_attendance_during.sql once (it only adds columns and functions; no data is changed), then try again.'
+const ATTENDANCE_LABEL: Record<AttendanceMode, string> = {
+  off: 'off',
+  before: 'before the exam (invigilator allows entry)',
+  during: 'during the exam (only Present students are counted)',
+}
+const explain = (message: string) => (/attendance_during/.test(message) ? DURING_MIGRATION_MSG : message)
 
 // local datetime <-> ISO
 const toLocalInput = (iso: string) => {
@@ -63,9 +81,9 @@ export default function Assignments() {
   const [sebConfigs, setSebConfigs] = useState<SebConfig[]>([])
   const [sebConfigId, setSebConfigId] = useState('')
   const [bulkSeb, setBulkSeb] = useState<string>('keep')
-  // Invigilator must mark the student Present before the exam opens.
-  const [requireAdmission, setRequireAdmission] = useState(false)
-  const [bulkAdmission, setBulkAdmission] = useState<'keep' | 'on' | 'off'>('keep')
+  // Attendance: off, entry gate (before the exam) or taken during the exam.
+  const [attendanceMode, setAttendanceMode] = useState<AttendanceMode>('off')
+  const [bulkAdmission, setBulkAdmission] = useState<'keep' | AttendanceMode>('keep')
 
   async function load() {
     const [{ data: p }, a, { data: sc }] = await Promise.all([
@@ -84,6 +102,8 @@ export default function Assignments() {
     setRows((a as unknown as Row[]) || [])
   }
   useEffect(() => { load() }, [])
+  // True once migration_attendance_during.sql has added the column.
+  const hasDuringColumn = rows.some(r => 'attendance_during' in r)
 
   // Keep mode and the legacy `isPublic` state in sync so the create() logic
   // below doesn't have to care which mode fed it.
@@ -127,8 +147,8 @@ export default function Assignments() {
     // Re-saving an existing assignment only moves its times, in place. Never
     // delete and re-insert: deleting an assignment also deletes the students'
     // drafts and submissions for it.
-    // Re-saving also applies the Safe Exam Browser and admission choices.
-    const times = { starts_at: startsISO, ends_at: endsISO, seb_config_id: sebConfigId || null, require_admission: requireAdmission }
+    // Re-saving also applies the Safe Exam Browser and attendance choices.
+    const times = { starts_at: startsISO, ends_at: endsISO, seb_config_id: sebConfigId || null, ...attendancePatch(attendanceMode, hasDuringColumn) }
     // Roster mode is just "fill emails from the roster, then run the
     // per-email flow" — keeps RLS and the student view unchanged.
     let effectiveEmails = emails
@@ -147,7 +167,7 @@ export default function Assignments() {
             project_id: projectId, assignee_email: null, is_public: true, ...times,
           })
       setBusy(false)
-      if (error) return alert(error.message)
+      if (error) return alert(explain(error.message))
       alert(existing ? 'Times updated for everyone.' : 'Published to everyone.')
     } else {
       const list = [...new Set(effectiveEmails.split(/[\s,;\n]+/).map(s => s.trim().toLowerCase()).filter(Boolean))]
@@ -162,11 +182,11 @@ export default function Assignments() {
       }))
       if (updateIds.length) {
         const { error } = await supabase.from('assignments').update(times).in('id', updateIds)
-        if (error) { setBusy(false); return alert(error.message) }
+        if (error) { setBusy(false); return alert(explain(error.message)) }
       }
       if (inserts.length) {
         const { error } = await supabase.from('assignments').insert(inserts)
-        if (error) { setBusy(false); return alert(error.message) }
+        if (error) { setBusy(false); return alert(explain(error.message)) }
       }
       setBusy(false)
       setEmails('')
@@ -263,15 +283,15 @@ export default function Assignments() {
         : `\nSafe Exam Browser: required (${sebConfigs.find(c => c.id === bulkSeb)?.name})`
     }
     if (bulkAdmission !== 'keep') {
-      patch.require_admission = bulkAdmission === 'on'
-      sebNote += `\nInvigilator must allow entry: ${bulkAdmission === 'on' ? 'yes' : 'no'}`
+      Object.assign(patch, attendancePatch(bulkAdmission, hasDuringColumn))
+      sebNote += `\nAttendance: ${ATTENDANCE_LABEL[bulkAdmission]}`
     }
     if (!confirm(`Change ${ids.length} assignment(s) to ${prettyLocal(bulkStarts)} → ${prettyLocal(bulkEnds)}?${sebNote}`)) return
     setBulkBusy(true)
     for (let i = 0; i < ids.length; i += 100) {
       const { error } = await supabase.from('assignments')
         .update(patch).in('id', ids.slice(i, i + 100))
-      if (error) { setBulkBusy(false); load(); return alert(`Stopped after ${i} of ${ids.length}: ${error.message}`) }
+      if (error) { setBulkBusy(false); load(); return alert(`Stopped after ${i} of ${ids.length}: ${explain(error.message)}`) }
     }
     setBulkBusy(false)
     alert(`Updated ${ids.length} assignment(s).`)
@@ -443,13 +463,16 @@ export default function Assignments() {
           </div>
         </div>
         <div>
-          <label className="flex items-center gap-2 text-sm">
-            <input type="checkbox" checked={requireAdmission} onChange={e => setRequireAdmission(e.target.checked)} />
-            Invigilator must allow entry
-          </label>
+          <label className="label">Attendance</label>
+          <select className="input" value={attendanceMode} onChange={e => setAttendanceMode(e.target.value as AttendanceMode)}>
+            <option value="off">Off</option>
+            <option value="before">Before exam: invigilator allows entry</option>
+            <option value="during">During exam: only Present students are counted</option>
+          </select>
           <div className="text-[11px] text-vs-mute mt-1">
-            The exam stays locked until the invigilator marks the student <b>Present</b> on the attendance sheet
-            (<b>Exam security</b>). Stops students taking it from outside the room.
+            {attendanceMode === 'before' && <>The exam stays locked until the invigilator marks the student <b>Present</b> on the attendance sheet (<b>Exam security</b>).</>}
+            {attendanceMode === 'during' && <>Students start at once. The invigilator marks <b>Present</b> / <b>Absent</b> on the attendance sheet (<b>Exam security</b>) during the exam. Only submissions of students marked Present are counted; work is always saved.</>}
+            {attendanceMode === 'off' && <>No attendance is taken.</>}
           </div>
         </div>
         <button className="btn w-full" disabled={busy}>{busy ? '…' : 'Assign'}</button>
@@ -504,11 +527,12 @@ export default function Assignments() {
               </select>
             </div>
             <div>
-              <label className="label">Invigilator allows entry</label>
-              <select className="input" value={bulkAdmission} onChange={e => setBulkAdmission(e.target.value as 'keep' | 'on' | 'off')}>
+              <label className="label">Attendance</label>
+              <select className="input" value={bulkAdmission} onChange={e => setBulkAdmission(e.target.value as 'keep' | AttendanceMode)}>
                 <option value="keep">Keep as is</option>
-                <option value="on">Required</option>
-                <option value="off">Not required</option>
+                <option value="off">Off</option>
+                <option value="before">Before exam (allow entry)</option>
+                <option value="during">During exam</option>
               </select>
             </div>
             <button className="btn" onClick={applyBulk} disabled={bulkBusy}>{bulkBusy ? '…' : 'Apply'}</button>
@@ -560,9 +584,13 @@ export default function Assignments() {
                             <span className="ml-2 px-1.5 py-0.5 rounded text-[10px] uppercase tracking-wide bg-amber-900/40 text-amber-200"
                               title={sebConfigs.find(c => c.id === a.seb_config_id)?.name}>SEB</span>
                           )}
-                          {a.require_admission && (
+                          {attendanceModeOf(a) === 'before' && (
                             <span className="ml-2 px-1.5 py-0.5 rounded text-[10px] uppercase tracking-wide bg-sky-900/40 text-sky-200"
                               title="Invigilator must mark the student Present before the exam opens">Allow</span>
+                          )}
+                          {attendanceModeOf(a) === 'during' && (
+                            <span className="ml-2 px-1.5 py-0.5 rounded text-[10px] uppercase tracking-wide bg-sky-900/40 text-sky-200"
+                              title="Attendance is taken during the exam; only students marked Present are counted">Attendance</span>
                           )}
                           {a.results_released && (
                             <span className="ml-2 px-1.5 py-0.5 rounded text-[10px] uppercase tracking-wide bg-emerald-900/40 text-emerald-200"
