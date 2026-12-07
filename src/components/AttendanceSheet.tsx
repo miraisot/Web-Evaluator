@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { supabase } from '../lib/supabase'
+import { fetchAll } from '../lib/fetchAll'
 import { attendanceModeOf } from '../lib/types'
 
 // Manual attendance for exams that take attendance (assignments.require_admission).
@@ -24,6 +25,7 @@ interface ExamRow {
   attendance_during?: boolean
   results_released?: boolean
   require_admission?: boolean
+  seb_config_id?: string | null
   project: { title: string } | null
 }
 
@@ -40,12 +42,22 @@ interface AttendanceRow {
 
 interface Person { name: string | null; uid: string | null }
 
-interface SheetRow {
+// One part of a sitting: a student's assignment for one project.
+interface PartRow {
   assignmentId: string
-  email: string
-  person: Person
+  title: string
   att: AttendanceRow | null
   submittedAt: string | null
+}
+
+// One row per student per sitting. A sitting can have several parts (e.g.
+// quiz part 1 + coding part 2 at the same time); marking the row marks all.
+interface SheetRow {
+  email: string
+  person: Person
+  parts: PartRow[]
+  att: AttendanceRow | null        // the part that was marked / opened most recently
+  submittedAt: string | null       // latest submission over the parts
 }
 
 type Status = 'waiting' | 'unmarked' | 'present' | 'absent'
@@ -57,7 +69,12 @@ const ago = (iso: string) => {
   const s = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 1000))
   return s < 60 ? `${s} s ago` : `${Math.floor(s / 60)} min ago`
 }
-const groupKey = (a: ExamRow) => `${a.project_id}|${a.starts_at}|${a.ends_at}|${a.attendance_during ? 'd' : 'b'}`
+// A sitting = same times, same Safe Exam Browser config, same attendance mode.
+// Projects held together (parts of one exam) share one sheet.
+const groupKey = (a: ExamRow) => `${a.starts_at}|${a.ends_at}|${a.seb_config_id ?? ''}|${a.attendance_during ? 'd' : 'b'}`
+const dayOf = (d: Date) => d.toLocaleDateString('en-CA') // local YYYY-MM-DD
+const addDays = (day: string, n: number) => { const d = new Date(`${day}T12:00:00`); d.setDate(d.getDate() + n); return dayOf(d) }
+const clock = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
 
 function csvCell(v: unknown): string {
   const s = v == null ? '' : String(v)
@@ -91,16 +108,24 @@ export default function AttendanceSheet() {
   const [filter, setFilter] = useState('')
   const [show, setShow] = useState<Status | 'all'>('all')
   const [busy, setBusy] = useState<string | null>(null)
+  const [day, setDay] = useState(dayOf(new Date()))
 
-  // Exams that take attendance and haven't been over for more than a day.
+  // Exams that take attendance on the chosen day (paged: more than 1000 rows).
   async function loadExams() {
-    const since = new Date(Date.now() - 24 * 3600_000).toISOString()
-    const { data } = await supabase.from('assignments')
-      .select('*, project:projects(title)')
-      .eq('require_admission', true).gt('ends_at', since)
-      .order('starts_at', { ascending: true }).order('id', { ascending: true })
-      .limit(5000)
-    const list = (data as unknown as ExamRow[]) || []
+    const dayStart = new Date(`${day}T00:00:00`)
+    const dayEnd = new Date(dayStart); dayEnd.setDate(dayEnd.getDate() + 1)
+    let list: ExamRow[]
+    try {
+      list = (await fetchAll((from, to) => supabase.from('assignments')
+        .select('*, project:projects(title)')
+        .eq('require_admission', true)
+        .lt('starts_at', dayEnd.toISOString()).gte('ends_at', dayStart.toISOString())
+        .order('starts_at', { ascending: true }).order('id', { ascending: true })
+        .range(from, to))) as unknown as ExamRow[]
+    } catch (e) {
+      console.error('[attendance] load failed:', e)
+      return // keep what is on screen
+    }
     setExams(list)
     setKey(k => {
       if (k && list.some(a => groupKey(a) === k)) return k
@@ -110,12 +135,12 @@ export default function AttendanceSheet() {
       return next ? groupKey(next) : ''
     })
   }
-  useEffect(() => { void loadExams() }, [])
+  useEffect(() => { void loadExams() }, [day])
 
   const groups = useMemo(() => {
     const m = new Map<string, ExamRow[]>()
     for (const a of exams) m.set(groupKey(a), [...(m.get(groupKey(a)) ?? []), a])
-    return [...m.entries()]
+    return [...m.entries()].sort((x, y) => x[1][0].starts_at.localeCompare(y[1][0].starts_at))
   }, [exams])
   const current = useMemo(() => groups.find(([k]) => k === key)?.[1] ?? [], [groups, key])
   const ids = useMemo(() => current.map(a => a.id), [current])
@@ -123,12 +148,20 @@ export default function AttendanceSheet() {
   const locked = during && current.some(a => a.results_released)
 
   // In "during" mode a student who opened the exam is still "not marked".
-  const statusOf = (r: SheetRow): Status => {
-    const s = r.att?.status
+  const partStatus = (p: PartRow): Status => {
+    const s = p.att?.status
     if (!s) return 'unmarked'
     if (s === 'waiting') return during ? 'unmarked' : 'waiting'
     return s
   }
+  // Parts marked differently (e.g. marked before the parts were synced) show
+  // as not marked; marking the row again sets every part the same.
+  const statusOf = (r: SheetRow): Status => {
+    const st = r.parts.map(partStatus)
+    if (st.every(x => x === st[0])) return st[0] ?? 'unmarked'
+    return st.includes('waiting') ? 'waiting' : 'unmarked'
+  }
+  const partly = (r: SheetRow) => new Set(r.parts.map(partStatus)).size > 1
 
   async function loadAttendance() {
     if (!ids.length) { setAtt([]); setSubs(new Map()); return }
@@ -162,22 +195,35 @@ export default function AttendanceSheet() {
   // who opened a public exam.
   const rows: SheetRow[] = useMemo(() => {
     const byKey = new Map(att.map(r => [`${r.assignment_id}|${r.email}`, r]))
-    const out: SheetRow[] = []
+    const byId = new Map(current.map(a => [a.id, a]))
+    const partsOf = new Map<string, PartRow[]>()
     const seen = new Set<string>()
-    const row = (assignmentId: string, email: string, a: AttendanceRow | null): SheetRow => ({
-      assignmentId, email, person: people[email] ?? { name: null, uid: null }, att: a,
-      submittedAt: subs.get(`${assignmentId}|${email}`) ?? null,
-    })
+    const addPart = (assignmentId: string, email: string, a: AttendanceRow | null) => {
+      const k = `${assignmentId}|${email}`
+      if (seen.has(k)) return
+      seen.add(k)
+      partsOf.set(email, [...(partsOf.get(email) ?? []), {
+        assignmentId, title: byId.get(assignmentId)?.project?.title ?? 'Exam', att: a,
+        submittedAt: subs.get(k) ?? null,
+      }])
+    }
     for (const a of current) {
       if (a.is_public || !a.assignee_email) continue
       const email = a.assignee_email.toLowerCase()
-      seen.add(`${a.id}|${email}`)
-      out.push(row(a.id, email, byKey.get(`${a.id}|${email}`) ?? null))
+      addPart(a.id, email, byKey.get(`${a.id}|${email}`) ?? null)
     }
-    for (const r of att) {
-      if (seen.has(`${r.assignment_id}|${r.email}`)) continue
-      out.push(row(r.assignment_id, r.email, r))
-    }
+    for (const r of att) addPart(r.assignment_id, r.email, r)
+    const latest = (xs: (string | null | undefined)[]) => xs.filter(Boolean).sort().pop() ?? null
+    const out: SheetRow[] = [...partsOf.entries()].map(([email, parts]) => {
+      parts.sort((x, y) => x.title.localeCompare(y.title, undefined, { numeric: true }))
+      const withAtt = parts.filter(p => p.att)
+        .sort((x, y) => (x.att!.marked_at ?? x.att!.requested_at ?? '').localeCompare(y.att!.marked_at ?? y.att!.requested_at ?? ''))
+      return {
+        email, person: people[email] ?? { name: null, uid: null }, parts,
+        att: withAtt.length ? withAtt[withAtt.length - 1].att : null,
+        submittedAt: latest(parts.map(p => p.submittedAt)),
+      }
+    })
     return out.sort((x, y) => ORDER[statusOf(x)] - ORDER[statusOf(y)]
       || (statusOf(x) === 'waiting' ? (x.att?.requested_at ?? '').localeCompare(y.att?.requested_at ?? '') : 0)
       || (x.person.uid ?? x.email).localeCompare(y.person.uid ?? y.email, undefined, { numeric: true }))
@@ -233,13 +279,24 @@ export default function AttendanceSheet() {
         : `Clear the mark for ${r.email}? If they were present they are locked out until marked again.`
       if (!confirm(msg)) return
     }
-    setBusy(`${r.assignmentId}|${r.email}`)
-    const { data, error } = await supabase.rpc('set_exam_attendance', { p_assignment: r.assignmentId, p_email: r.email, p_status: status })
+    setBusy(r.email)
+    const err = await markParts(r, status)
     setBusy(null)
-    if (error) { alert(error.message); return }
-    const res = data as { ok: boolean; reason?: string }
-    if (!res.ok) alert(`Could not update ${r.email}: ${REASON[res.reason ?? ''] ?? res.reason}`)
+    if (err) alert(`Could not update ${r.email}: ${err}`)
     void loadAttendance()
+  }
+
+  // Marks every part of the student's sitting (the database also mirrors a
+  // mark to the other parts; marking each one here makes sure, and it is the
+  // same idempotent call). Stops at the first failure and returns why.
+  async function markParts(r: SheetRow, status: 'present' | 'absent' | null): Promise<string | null> {
+    for (const p of r.parts) {
+      const { data, error } = await supabase.rpc('set_exam_attendance', { p_assignment: p.assignmentId, p_email: r.email, p_status: status })
+      if (error) return error.message
+      const res = data as { ok: boolean; reason?: string } | null
+      if (!res?.ok) return REASON[res?.reason ?? ''] ?? res?.reason ?? 'unknown error'
+    }
+    return null
   }
 
   async function markMany(list: SheetRow[], status: 'present' | 'absent', what: string) {
@@ -247,9 +304,8 @@ export default function AttendanceSheet() {
     if (!confirm(`${what} (${list.length})?`)) return
     setBusy('bulk')
     for (const r of list) {
-      const { data, error } = await supabase.rpc('set_exam_attendance', { p_assignment: r.assignmentId, p_email: r.email, p_status: status })
-      const res = data as { ok: boolean; reason?: string } | null
-      if (error || !res?.ok) { alert(`Stopped at ${r.email}: ${error?.message ?? REASON[res?.reason ?? ''] ?? res?.reason}`); break }
+      const err = await markParts(r, status)
+      if (err) { alert(`Stopped at ${r.email}: ${err}`); break }
     }
     setBusy(null)
     void loadAttendance()
@@ -266,7 +322,8 @@ export default function AttendanceSheet() {
   const shown = rows.filter(r => (show === 'all' || statusOf(r) === show)
     && (!q || r.email.includes(q) || (r.person.name ?? '').toLowerCase().includes(q) || (r.person.uid ?? '').toLowerCase().includes(q)))
 
-  const title = current[0]?.project?.title ?? 'exam'
+  const titles = [...new Set(current.map(a => a.project?.title ?? 'Exam'))].sort((x, y) => x.localeCompare(y, undefined, { numeric: true }))
+  const title = titles.join(' + ') || 'exam'
   function exportCsv() {
     const label: Record<Status, string> = { waiting: 'Not marked (waiting)', unmarked: 'Not marked', present: 'Present', absent: 'Absent' }
     const header = ['UID', 'Name', 'Email', 'Attendance', ...(during ? ['Counted'] : []), 'Opened exam at', 'Submitted at', 'Marked at', 'Marked by', 'IP']
@@ -276,7 +333,9 @@ export default function AttendanceSheet() {
         r.person.uid ?? '', r.person.name ?? '', r.email, label[statusOf(r)],
         ...(during ? [statusOf(r) === 'present' ? 'Yes' : 'No'] : []),
         r.att?.requested_at ? new Date(r.att.requested_at).toLocaleString() : '',
-        r.submittedAt ? new Date(r.submittedAt).toLocaleString() : '',
+        r.parts.length > 1
+          ? r.parts.map(p => `${p.title}: ${p.submittedAt ? new Date(p.submittedAt).toLocaleString() : 'not submitted'}`).join(' | ')
+          : r.submittedAt ? new Date(r.submittedAt).toLocaleString() : '',
         r.att?.marked_at ? new Date(r.att.marked_at).toLocaleString() : '',
         r.att?.marked_by ? markers[r.att.marked_by] ?? '' : '',
         r.att?.ip ?? '',
@@ -285,12 +344,30 @@ export default function AttendanceSheet() {
     downloadCsv(`attendance_${title.replace(/[^\w-]+/g, '_')}_${day}.csv`, [header, ...data])
   }
 
+  const today = dayOf(new Date())
+  const dayName = day === today ? 'Today' : day === addDays(today, -1) ? 'Yesterday' : day === addDays(today, 1) ? 'Tomorrow' : ''
+  const dayBar = (
+    <div className="flex flex-wrap items-center gap-2">
+      <h3 className="text-sm font-semibold mr-2">Attendance</h3>
+      <button className="btn-ghost text-xs" onClick={() => setDay(d => addDays(d, -1))} title="Previous day">‹</button>
+      <input type="date" className="input w-auto text-sm" value={day} onChange={e => e.target.value && setDay(e.target.value)} />
+      <button className="btn-ghost text-xs" onClick={() => setDay(d => addDays(d, 1))} title="Next day">›</button>
+      {day !== today && <button className="btn-ghost text-xs" onClick={() => setDay(today)}>Today</button>}
+      <span className="text-sm text-vs-mute">
+        {dayName && <b className="text-vs-text mr-1">{dayName}</b>}
+        {new Date(`${day}T12:00:00`).toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'short', year: 'numeric' })}
+      </span>
+      <div className="flex-1" />
+      <button className="btn-ghost text-xs" onClick={() => void loadExams()}>Refresh list</button>
+    </div>
+  )
+
   if (!groups.length) {
     return (
-      <div>
-        <h3 className="text-sm font-semibold mb-1">Attendance</h3>
+      <div className="space-y-3">
+        {dayBar}
         <div className="text-xs text-vs-mute">
-          No exams take attendance. Set <b>Attendance</b> on Admin → Assignments to <b>Before exam</b> (invigilator allows
+          No exams take attendance on this day. Set <b>Attendance</b> on Admin → Assignments to <b>Before exam</b> (invigilator allows
           entry) or <b>During exam</b> (students start at once; only students marked Present are counted).
         </div>
       </div>
@@ -304,19 +381,67 @@ export default function AttendanceSheet() {
   const notMarked = rows.filter(r => statusOf(r) === 'unmarked' || statusOf(r) === 'waiting')
   const examStarted = current[0] ? Date.now() >= new Date(current[0].starts_at).getTime() : false
 
+  // "11:00 AM – 12:30 PM"; a sitting reaching into other days also shows dates.
+  const span = (a: ExamRow) => {
+    const s = new Date(a.starts_at), e = new Date(a.ends_at)
+    const d = (x: Date) => (dayOf(x) === day ? '' : `${x.toLocaleDateString([], { day: 'numeric', month: 'short' })}, `)
+    return `${d(s)}${clock(a.starts_at)} – ${d(e)}${clock(a.ends_at)}`
+  }
+  const now = Date.now()
+  const phase =(g: ExamRow[]) => {
+    const st = new Date(g[0].starts_at).getTime(), en = new Date(g[0].ends_at).getTime()
+    return now < st ? 'upcoming' : now > en ? 'ended' : 'live'
+  }
+  const PHASE: Record<string, [string, string]> = {
+    live: ['Live now', 'bg-emerald-900/40 text-emerald-300 border-emerald-700'],
+    upcoming: ['Upcoming', 'bg-sky-900/40 text-sky-200 border-sky-800'],
+    ended: ['Ended', 'bg-vs-bg text-vs-mute border-vs-border'],
+  }
+  const card = ([k, g]: [string, ExamRow[]]) => {
+    const ph = phase(g)
+    const parts = [...new Set(g.map(a => a.project?.title ?? 'Exam'))].sort((x, y) => x.localeCompare(y, undefined, { numeric: true }))
+    const students = new Set(g.filter(a => !a.is_public && a.assignee_email).map(a => a.assignee_email!.toLowerCase())).size
+    const isPublic = g.some(a => a.is_public)
+    return (
+      <button key={k} type="button" onClick={() => { setKey(k); setShow('all') }}
+        className={`text-left rounded border p-3 w-full sm:w-[calc(50%-0.25rem)] lg:w-[calc(33.333%-0.34rem)] transition-colors ${k === key ? 'border-vs-accent bg-vs-accent/10' : 'border-vs-border hover:border-vs-mute'} ${ph === 'ended' && k !== key ? 'opacity-70' : ''}`}>
+        <div className="flex items-center gap-2 text-sm font-semibold">
+          <span>{span(g[0])}</span>
+          <span className={`ml-auto px-1.5 py-0.5 rounded border text-[10px] uppercase tracking-wide ${PHASE[ph][1]}`}>{PHASE[ph][0]}</span>
+        </div>
+        <div className="mt-1 text-sm">
+          {parts.map(t => <div key={t} className="truncate" title={t}>{t}</div>)}
+        </div>
+        <div className="mt-1 text-[11px] text-vs-mute">
+          {parts.length > 1 && <>{parts.length} parts · </>}
+          {isPublic ? 'everyone' : `${students} student${students === 1 ? '' : 's'}`}
+          {' · '}{attendanceModeOf(g[0]) === 'during' ? 'during exam' : 'entry gate'}
+        </div>
+      </button>
+    )
+  }
+  const active = groups.filter(gr => phase(gr[1]) !== 'ended')
+  const ended = groups.filter(gr => phase(gr[1]) === 'ended')
+  const selectedEnded = ended.some(([k]) => k === key)
+
   return (
     <div className={!during && counts.waiting ? 'rounded border border-amber-500/50 bg-amber-500/5 p-3 space-y-3' : 'space-y-3'}>
-      <div className="flex flex-wrap items-center gap-2">
-        <h3 className="text-sm font-semibold mr-2">Attendance</h3>
-        <select className="input w-auto text-sm" value={key} onChange={e => { setKey(e.target.value); setShow('all') }}>
-          {groups.map(([k, g]) => (
-            <option key={k} value={k}>
-              {g[0].project?.title ?? 'Exam'} · {new Date(g[0].starts_at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}
-              {' · '}{attendanceModeOf(g[0]) === 'during' ? 'during exam' : 'entry gate'}
-            </option>
-          ))}
-        </select>
-        <button className="btn-ghost text-xs" onClick={() => void loadExams()}>Refresh list</button>
+      {dayBar}
+
+      <div className="flex flex-wrap gap-2">
+        {active.map(card)}
+        {!active.length && <div className="text-xs text-vs-mute">No exam is running or upcoming on this day.</div>}
+      </div>
+      {ended.length > 0 && (
+        <details open={selectedEnded || !active.length} className="text-sm">
+          <summary className="cursor-pointer text-xs text-vs-mute">Ended ({ended.length})</summary>
+          <div className="flex flex-wrap gap-2 mt-2">{ended.map(card)}</div>
+        </details>
+      )}
+
+      <div className="flex flex-wrap items-center gap-2 border-t border-vs-border pt-3">
+        <div className="text-sm font-semibold">{title}</div>
+        {current[0] && <div className="text-xs text-vs-mute">{span(current[0])}</div>}
         <div className="flex-1" />
         <button className="btn-ghost text-xs" onClick={exportCsv} disabled={!rows.length}>Download CSV</button>
       </div>
@@ -396,7 +521,7 @@ export default function AttendanceSheet() {
           <tbody>
             {shown.map(r => {
               const s = statusOf(r)
-              const rk = `${r.assignmentId}|${r.email}`
+              const rk = r.email
               const triedAfterAbsent = !during && s === 'absent' && r.att?.last_attempt_at && r.att.marked_at
                 && r.att.last_attempt_at > r.att.marked_at
               const by = r.att?.marked_by && markers[r.att.marked_by] ? ` by ${markers[r.att.marked_by]}` : ''
@@ -409,17 +534,22 @@ export default function AttendanceSheet() {
                   </td>
                   <td className="p-2 text-xs">
                     {s === 'waiting' && <span className="text-amber-300">✋ Waiting · {r.att?.requested_at ? ago(r.att.requested_at) : ''}{r.att?.ip ? ` · IP ${r.att.ip}` : ''}</span>}
-                    {s === 'unmarked' && <span className="text-amber-300/80">Not marked{during ? ' · not counted yet' : ''}</span>}
+                    {s === 'unmarked' && <span className="text-amber-300/80">{partly(r) ? 'Partly marked · mark again to set every part' : 'Not marked'}{during ? ' · not counted yet' : ''}</span>}
                     {s === 'present' && <span className="text-emerald-300">Present · {during ? 'counted' : 'allowed'} {time(r.att?.marked_at ?? null)}{by}</span>}
                     {s === 'absent' && <span className="text-red-300">Absent{during ? ' · not counted' : ''} · {time(r.att?.marked_at ?? null)}{by}</span>}
                     {triedAfterAbsent && <div className="text-red-300">Tried to open the exam {ago(r.att!.last_attempt_at!)}{r.att?.ip ? ` · IP ${r.att.ip}` : ''}</div>}
                   </td>
                   <td className="p-2 text-xs text-vs-mute">
-                    {r.submittedAt
-                      ? <div className="text-emerald-300/80">Submitted {time(r.submittedAt)}</div>
-                      : r.att?.requested_at
-                        ? <div>Opened {time(r.att.requested_at)}</div>
-                        : <div>Not opened</div>}
+                    {r.parts.map(p => (
+                      <div key={p.assignmentId}>
+                        {r.parts.length > 1 && <span className="text-vs-text/70">{p.title}: </span>}
+                        {p.submittedAt
+                          ? <span className="text-emerald-300/80">Submitted {time(p.submittedAt)}</span>
+                          : p.att?.requested_at
+                            ? <span>Opened {time(p.att.requested_at)}</span>
+                            : <span>Not opened</span>}
+                      </div>
+                    ))}
                     {s !== 'waiting' && r.att?.ip && r.att.requested_at && <div>IP {r.att.ip}</div>}
                   </td>
                   <td className="p-2 text-right whitespace-nowrap">
