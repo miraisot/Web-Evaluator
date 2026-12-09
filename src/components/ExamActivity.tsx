@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { repeatEvery } from '../lib/timers'
 import { supabase } from '../lib/supabase'
 import { assessRisk, RISK_BADGE, type CodeGrowth, type IntegritySummary, type SnapshotStats } from '../lib/integrity'
 import CameraEvidence from './CameraEvidence'
@@ -172,8 +173,8 @@ export default function ExamActivity({ assignmentId, studentId }: { assignmentId
   useEffect(() => {
     void load()
     if (scoped) return
-    const t = setInterval(load, 15_000) // live during an exam
-    return () => clearInterval(t)
+    // Live during an exam: every 30–40 s, paused while the tab is hidden.
+    return repeatEvery(load, { baseMs: 30_000, jitterMs: 10_000, pauseWhenHidden: true })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [assignmentId, studentId])
 

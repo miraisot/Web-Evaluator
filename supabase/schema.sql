@@ -685,8 +685,11 @@ language sql stable set search_path = public as $$
   )
 $$;
 
--- True when the request carries the token of this student's live exam
--- session for the assignment.
+-- True when this student has a live exam session for the assignment and the
+-- request carries the token of that session, or of their active / submitted
+-- session of another part of the same sitting (same SEB config, started at
+-- most 6 hours before this part opens). See migration_exam_session_same_sitting.sql
+-- and migration_exam_session_same_sitting_window.sql.
 create or replace function public.exam_session_ok(p_assignment uuid) returns boolean
 language sql stable security definer set search_path = public as $$
   select exists (
@@ -696,8 +699,20 @@ language sql stable security definer set search_path = public as $$
     where s.assignment_id = p_assignment
       and s.student_id = auth.uid()
       and s.status = 'active'
-      and s.token_hash = public.sha256_hex(coalesce(public.request_header('x-exam-session'), ''))
       and now() <= a.ends_at + interval '2 minutes'
+      and exists (
+        select 1
+        from public.exam_sessions t
+        join public.assignments ta on ta.id = t.assignment_id
+        where t.student_id = auth.uid()
+          and t.token_hash = public.sha256_hex(coalesce(public.request_header('x-exam-session'), ''))
+          and (t.id = s.id
+               or (t.status in ('active', 'ended')
+                   and a.seb_config_id is not null
+                   and ta.seb_config_id = a.seb_config_id
+                   and t.started_at >= a.starts_at - interval '6 hours'
+                   and t.started_at <= a.ends_at))
+      )
   )
 $$;
 revoke all on function public.exam_session_ok(uuid) from public, anon;
@@ -1081,8 +1096,8 @@ begin
   where assignment_id = p_assignment and student_id = p_student for update;
   v_has_head := found;
 
-  if v_has_head and not p_final and h.recorded_at > now() - interval '20 seconds' then
-    return; -- throttle: the next save after 20 s will carry these changes too
+  if v_has_head and not p_final and h.recorded_at > now() - interval '60 seconds' then
+    return; -- throttle: the next save after 60 s will carry these changes too
   end if;
 
   select coalesce(jsonb_object_agg(k, v), '{}'::jsonb) into v_changed

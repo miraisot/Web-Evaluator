@@ -1,4 +1,4 @@
-import { Routes, Route, Navigate } from 'react-router-dom'
+import { Routes, Route, Navigate, useParams } from 'react-router-dom'
 import { AuthProvider, useAuth } from './lib/auth'
 import { supabaseConfigured } from './lib/supabase'
 import Login from './pages/Login'
@@ -21,6 +21,13 @@ function Protected({ children, admin }: { children: JSX.Element; admin?: boolean
   if (!session) return <Navigate to="/login" replace />
   if (admin && profile?.role !== 'admin') return <Navigate to="/" replace />
   return children
+}
+
+// A fresh exam page for each part: moving from one part straight to another
+// must never carry the first part's files, token or timers into the second.
+function SolveRoute() {
+  const { assignmentId } = useParams()
+  return <Solve key={assignmentId} />
 }
 
 function SetupScreen() {
@@ -51,7 +58,7 @@ export default function App() {
         <Route path="/reset-password" element={<ResetPassword />} />
         <Route path="/exam/done" element={<ExamDone />} />
         <Route path="/" element={<Protected><Home /></Protected>} />
-        <Route path="/solve/:assignmentId" element={<Protected><Solve /></Protected>} />
+        <Route path="/solve/:assignmentId" element={<Protected><SolveRoute /></Protected>} />
         <Route path="/results/:assignmentId" element={<Protected><Results /></Protected>} />
         <Route path="/admin" element={<Protected admin><AdminLayout /></Protected>}>
           <Route index element={<Navigate to="projects" replace />} />

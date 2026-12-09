@@ -15,7 +15,8 @@ import { isAnswered, normalizeQuiz } from '../lib/quiz'
 import { gradeSubmission } from '../lib/aiGrade'
 import { exitExam, inSafeExamBrowser, showExamDone } from '../lib/seb'
 import { attendanceCheckin, examHeartbeat, myAttendance, openExamSession, reentryStatus, requestAdmission } from '../lib/examGate'
-import { GATE_MESSAGES, type GateFailure } from '../lib/examSession'
+import { GATE_MESSAGES, selectExamTokenFor, type GateFailure } from '../lib/examSession'
+import { randomBetween, repeatEvery } from '../lib/timers'
 import { startExamTracker, type ExamTracker } from '../lib/examTracker'
 import ExamStartCheck, { type ProctoringSettings } from '../components/ExamStartCheck'
 import ProctoringPanel, { type ProctoringPanelHandle } from '../components/ProctoringPanel'
@@ -39,6 +40,10 @@ const DEFAULT_FILES_REACT: FileMap = {
     `export default function App() {\n  return <h1>Hello React</h1>\n}\n`,
   'styles.css': '',
 }
+
+// How often unsent changes go to the server. Each change is saved on this
+// computer at once; this only paces the server copy (fewer requests at scale).
+const SERVER_AUTOSAVE_MS = 30_000
 
 const PROTECTED_FILES_HTML = ['index.html', 'styles.css', 'script.js']
 const PROTECTED_FILES_REACT = ['App.jsx']
@@ -143,11 +148,14 @@ export default function Solve() {
       const reason = await examHeartbeat(assignmentId)
       if (!stopped && reason && reason !== 'submitted') setSessionLost(reason)
     }
-    const t = setInterval(beat, 20_000)
-    return () => { stopped = true; clearInterval(t) }
+    // 40–50 s: well inside the 90 s after which the server stops treating the
+    // session as live (second-device check); jitter spreads 300 clients out.
+    const stop = repeatEvery(beat, { baseMs: 40_000, jitterMs: 10_000 })
+    return () => { stopped = true; stop() }
   }, [examSessionOpen, assignmentId])
   const [autoSubmitError, setAutoSubmitError] = useState<string | null>(null)
-  const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved' | 'offline'>('idle')
+  // 'pending' = changed and kept on this computer, not yet sent to the server.
+  const [saveStatus, setSaveStatus] = useState<'idle' | 'pending' | 'saving' | 'saved' | 'offline' | 'refused'>('idle')
   const [lastSavedAt, setLastSavedAt] = useState<Date | null>(null)
 
   // Panel layout (persisted in localStorage so it survives reloads)
@@ -175,7 +183,19 @@ export default function Solve() {
   // Autosave bookkeeping — "dirty" means we have unsaved local edits.
   const dirtyRef = useRef(false)
   const inFlightRef = useRef(false)
+  // Sends the current draft to the server now (set by the autosave effect).
+  const saveNowRef = useRef<(() => void) | null>(null)
+  // When the draft was last sent (kept across effect re-runs so they never delay it).
+  const lastSentAtRef = useRef(Date.now())
   const skipNextChangeRef = useRef(false) // suppress the first save after initial load
+
+  // Requests from this page carry this part's own exam token (or none until
+  // its session opens) — never one left over from another part. Declared
+  // before the loading effect so it is in place for its first request.
+  useEffect(() => {
+    if (!assignmentId) return
+    return selectExamTokenFor(assignmentId)
+  }, [assignmentId])
 
   // Fetch assignment + project + assets
   useEffect(() => {
@@ -322,6 +342,14 @@ export default function Solve() {
       } else if (localDraft) {
         use = { files: localDraft.files, folders: localDraft.folders }
       }
+      // Work restored from this computer that the server doesn't have yet
+      // (e.g. saved while the server refused it): send it right away instead
+      // of waiting for the student's next keystroke.
+      const localOnly = Boolean(use && localDraft && use.files === localDraft.files && (
+        !serverDraft ||
+        JSON.stringify(serverDraft.files) !== JSON.stringify(localDraft.files) ||
+        JSON.stringify(serverDraft.folders || []) !== JSON.stringify(localDraft.folders || [])
+      ))
 
       const initialFiles = use ? use.files : starter
       setFiles(initialFiles)
@@ -333,8 +361,13 @@ export default function Solve() {
         setLastSavedAt(new Date(serverDraft.updated_at))
         setSaveStatus('saved')
       }
-      // The initial setFiles above would otherwise mark the draft dirty; skip.
-      skipNextChangeRef.current = true
+      if (localOnly) {
+        // Let the initial setFiles mark it dirty, and send it at the next check.
+        lastSentAtRef.current = 0
+      } else {
+        // The initial setFiles above would otherwise mark the draft dirty; skip.
+        skipNextChangeRef.current = true
+      }
       setLoading(false)
     })()
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -356,20 +389,31 @@ export default function Solve() {
     } catch {}
     if (skipNextChangeRef.current) { skipNextChangeRef.current = false; return }
     dirtyRef.current = true
-    setSaveStatus(s => (s === 'offline' ? 'offline' : 'saving'))
+    setSaveStatus(s => (s === 'offline' || s === 'refused' || s === 'saving' ? s : 'pending'))
   }, [files, folders, assignmentId, loading, assignment, gateError, err, alreadySubmittedAt])
 
-  // Server-side autosave: every 3s, if dirty and not already in flight, upsert
-  // the current snapshot. Also flush on page hide / unload so a last-moment
-  // tab close still ships the latest state.
+  // Server-side autosave: every 30 s if dirty and not already in flight, upsert
+  // the current snapshot (every 5 s in the last 2 minutes before ends_at).
+  // Every change is also written to localStorage at once (effect above), and
+  // we flush straight away on Ctrl+S, page hide / unload and window blur, so a
+  // last-moment tab close still ships the latest state. Submit and auto-submit
+  // send the files themselves, so they never depend on this timer.
   useEffect(() => {
     if (!assignmentId || !profile || loading || alreadySubmittedAt || !assignment || gateError || err) return
     let cancelled = false
+    const endsAt = new Date(assignment.ends_at).getTime()
+    // Each student's own pace (30–40 s), so 300 pages don't save together.
+    const autosaveMs = SERVER_AUTOSAVE_MS + randomBetween(0, 10_000)
+    // Network errors in a row: each one doubles the wait (max 4×), so a
+    // struggling server isn't hammered with retries. The work stays local.
+    let failures = 0
 
     async function flush() {
       if (!dirtyRef.current || inFlightRef.current) return
       inFlightRef.current = true
       dirtyRef.current = false
+      lastSentAtRef.current = Date.now()
+      setSaveStatus('saving')
       const payload = {
         assignment_id: assignmentId,
         student_id: profile!.id,
@@ -386,27 +430,49 @@ export default function Solve() {
         // Keep dirty so we retry; show "offline" so the student knows the
         // local save is still happening even if the server didn't take it.
         dirtyRef.current = true
-        setSaveStatus('offline')
+        // 42501 = the database refused the save (exam session not valid for
+        // this page): retrying won't help, a Reload will. Anything else is
+        // treated as a network blip and simply retried.
+        setSaveStatus(error.code === '42501' ? 'refused' : 'offline')
+        failures = Math.min(failures + 1, 2)
         // eslint-disable-next-line no-console
         console.warn('[autosave] failed, will retry:', error.message)
       } else {
+        failures = 0
         setLastSavedAt(new Date())
-        setSaveStatus(dirtyRef.current ? 'saving' : 'saved')
+        setSaveStatus(dirtyRef.current ? 'pending' : 'saved')
       }
     }
 
-    const interval = setInterval(flush, 3000)
+    const tick = () => {
+      const now = Date.now()
+      const nearEnd = endsAt - now < 2 * 60_000
+      if (nearEnd || now - lastSentAtRef.current >= autosaveMs * 2 ** failures) void flush()
+    }
+    const interval = setInterval(tick, 5000)
     const onVisibility = () => { if (document.visibilityState === 'hidden') void flush() }
-    const onBeforeUnload = () => { void flush() }
+    const onLeave = () => { void flush() }
+    const onSaveKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 's') {
+        e.preventDefault() // never open the browser's "Save page" dialog
+        void flush()
+      }
+    }
+    saveNowRef.current = () => { void flush() }
     document.addEventListener('visibilitychange', onVisibility)
-    window.addEventListener('pagehide', onBeforeUnload)
-    window.addEventListener('beforeunload', onBeforeUnload)
+    window.addEventListener('pagehide', onLeave)
+    window.addEventListener('beforeunload', onLeave)
+    window.addEventListener('blur', onLeave)
+    window.addEventListener('keydown', onSaveKey, true)
     return () => {
       cancelled = true
       clearInterval(interval)
+      saveNowRef.current = null
       document.removeEventListener('visibilitychange', onVisibility)
-      window.removeEventListener('pagehide', onBeforeUnload)
-      window.removeEventListener('beforeunload', onBeforeUnload)
+      window.removeEventListener('pagehide', onLeave)
+      window.removeEventListener('beforeunload', onLeave)
+      window.removeEventListener('blur', onLeave)
+      window.removeEventListener('keydown', onSaveKey, true)
     }
   }, [assignmentId, profile, loading, alreadySubmittedAt, assignment, gateError, err])
 
@@ -424,9 +490,10 @@ export default function Solve() {
       } else if (st === 'denied') {
         setGateError('reentry_denied')
       }
+      return st !== null // null = request failed: back off
     }
-    const t = setInterval(check, 4000)
-    return () => { stopped = true; clearInterval(t) }
+    const stop = repeatEvery(check, { baseMs: 5000, jitterMs: 3000, maxMs: 30_000 })
+    return () => { stopped = true; stop() }
   }, [gateError, assignmentId])
 
   // Waiting to be let in (or marked absent): poll; once marked Present, reload
@@ -436,19 +503,21 @@ export default function Solve() {
     let stopped = false
     const check = async () => {
       const st = await requestAdmission(assignmentId)
-      if (stopped || st === null) return
+      if (st === null) return false // request failed: back off
+      if (stopped) return
       if (st === 'present') {
         try { sessionStorage.removeItem(`web-eval:exam-nonce-redirect:${assignmentId}`) } catch { /* ok */ }
         window.location.reload()
       } else if (st === 'absent') setGateError('marked_absent')
       else if (st === 'waiting') setGateError('awaiting_admission')
     }
-    const t = setInterval(check, 4000)
-    return () => { stopped = true; clearInterval(t) }
+    const stop = repeatEvery(check, { baseMs: 5000, jitterMs: 3000, maxMs: 30_000 })
+    return () => { stopped = true; stop() }
   }, [gateError, assignmentId])
 
-  // Attendance during the exam: refresh the student's mark every 10 s so the
-  // badge changes soon after the invigilator marks them.
+  // Attendance during the exam: refresh the student's mark every 30–40 s so
+  // the badge changes soon after the invigilator marks them (it only shows the
+  // mark; counting is decided by the database).
   const duringExam = Boolean(assignment) && attendanceModeOf(assignment!) === 'during'
   useEffect(() => {
     if (!duringExam || !assignmentId || gateError || err) return
@@ -459,8 +528,8 @@ export default function Solve() {
       if (!stopped && m.has(assignmentId)) setMyAtt(m.get(assignmentId)!)
     }
     void check()
-    const t = setInterval(check, 10_000)
-    return () => { stopped = true; clearInterval(t) }
+    const stop = repeatEvery(check, { baseMs: 30_000, jitterMs: 10_000 })
+    return () => { stopped = true; stop() }
   }, [duringExam, assignmentId, gateError, err])
 
   // Activity tracking (pastes, focus loss, typing…) while the exam is open and
@@ -856,7 +925,14 @@ export default function Solve() {
       .select('id')
       .single()
     setSubmitting(false)
-    if (error) return alert(error.message) // proctoring keeps running; the student can retry
+    // Proctoring keeps running; the student can retry. Their work stays on
+    // this computer (the local draft is only removed after a successful submit).
+    if (error) {
+      if (error.code === '42501') setSaveStatus('refused') // shows the Reload banner
+      return alert(error.code === '42501'
+        ? 'The server did not accept the submission. Your work is safe on this computer.\n\nPress Reload at the top, then press Submit again. If it asks for the invigilator, raise your hand.'
+        : `${error.message}\n\nYour work is safe on this computer. Try Submit again.`)
+    }
     didSubmitRef.current = true
     proctorRef.current?.stop()
     aiGradeQuizInBackground((inserted as { id?: string } | null)?.id, files)
@@ -1001,29 +1077,37 @@ export default function Solve() {
               🖼 Show expected output
             </button>
           )}
-          <span
-            className={
-              saveStatus === 'offline'
-                ? 'text-amber-300 text-xs'
-                : saveStatus === 'saving'
-                ? 'text-vs-mute text-xs'
+          <button
+            type="button"
+            onClick={() => saveNowRef.current?.()}
+            className={`text-xs bg-transparent border-0 p-0 cursor-pointer ${
+              saveStatus === 'offline' || saveStatus === 'refused'
+                ? 'text-amber-300'
                 : saveStatus === 'saved'
-                ? 'text-emerald-300 text-xs'
-                : 'text-vs-mute text-xs'
-            }
+                ? 'text-emerald-300'
+                : 'text-vs-mute'
+            }`}
             title={
-              saveStatus === 'offline'
-                ? 'Server save failed — retrying. Your work is still kept locally.'
+              (saveStatus === 'refused'
+                ? 'The server did not accept the save. Press Reload; your work is kept on this computer.'
+                : saveStatus === 'offline'
+                ? 'Server save failed — retrying. Your work is still kept on this computer.'
+                : saveStatus === 'pending'
+                ? 'Your changes are kept on this computer and sent to the server every 30 seconds.'
                 : lastSavedAt
                 ? `Last saved to server: ${lastSavedAt.toLocaleTimeString()}`
-                : 'Changes are saved automatically to your account'
+                : 'Changes are saved automatically to your account') +
+              ' Click or press Ctrl+S to save to the server now.'
             }
           >
             {saveStatus === 'saving' ? '⏳ Saving…'
-              : saveStatus === 'saved' ? '✓ Saved'
-              : saveStatus === 'offline' ? '⚠ Offline (local only)'
+              : saveStatus === 'pending' ? '● Saved on this computer'
+              : saveStatus === 'saved'
+                ? `✓ Saved${lastSavedAt ? ` ${lastSavedAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ''}`
+              : saveStatus === 'offline' ? '⚠ Offline (kept on this computer)'
+              : saveStatus === 'refused' ? '⚠ Not saved to server: press Reload'
               : '· Autosave on'}
-          </span>
+          </button>
           {trackingOn && (
             <span className="text-vs-mute text-xs" title="Pastes, time away from this window and typing activity are recorded for exam integrity review.">
               ● Activity recorded
@@ -1075,6 +1159,19 @@ export default function Solve() {
             </p>
             <button className="btn" onClick={() => window.location.reload()}>Reload</button>
           </div>
+        </div>
+      )}
+
+      {/* The server refused the autosave: say so plainly and offer the fix. The
+          work is kept on this computer and restored by the reload. */}
+      {saveStatus === 'refused' && !sessionLost && !autoSubmitted && (
+        <div className="shrink-0 px-4 py-2 text-sm flex items-center justify-between gap-4 bg-amber-900/40 border-b border-amber-700 text-amber-200">
+          <span>
+            ⚠ Your latest work could not be saved to the server. It is safe on this computer.
+            Press <b>Reload</b> to reconnect; your work comes back after the reload.
+            If it asks for the invigilator, raise your hand.
+          </span>
+          <button className="btn shrink-0" onClick={() => window.location.reload()}>Reload</button>
         </div>
       )}
 

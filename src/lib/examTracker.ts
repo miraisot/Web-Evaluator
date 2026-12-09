@@ -11,6 +11,7 @@
 
 import type { OnMount } from '@monaco-editor/react'
 import { supabase } from './supabase'
+import { repeatEvery } from './timers'
 
 type MonacoEditor = Parameters<OnMount>[0]
 type Detail = Record<string, string | number | boolean>
@@ -27,7 +28,7 @@ export interface ExamTracker {
   stop(): void
 }
 
-const FLUSH_MS = 10_000
+const FLUSH_MS = 30_000
 const ACTIVITY_MS = 60_000
 const AWAY_MIN_MS = 2_000          // shorter blurs are noise
 const LARGE_INSERT_CHARS = 150     // typed-looking insert this big = suspicious
@@ -65,13 +66,16 @@ export function startExamTracker(opts: {
   }
 
   let flushing = false
-  async function flush() {
-    if (flushing || !queue.length) return
+  /** Sends up to 100 queued events. False = the server didn't take them
+   *  (they go back to the front of the queue and are retried later). */
+  async function flush(): Promise<boolean> {
+    if (flushing || !queue.length) return true
     flushing = true
     const batch = queue.splice(0, 100)
     const { error } = await supabase.rpc('log_client_events', { p_assignment: opts.assignmentId, p_events: batch })
     if (error) queue.unshift(...batch.slice(0, Math.max(0, 500 - queue.length))) // retry later
     flushing = false
+    return !error
   }
 
   const rememberCopy = (text: string) => {
@@ -207,10 +211,13 @@ export function startExamTracker(opts: {
     if (keys > 0) push('activity', { keys })
     keys = 0
   }, ACTIVITY_MS)
-  const flushTimer = setInterval(() => { void flush() }, FLUSH_MS)
+  // Every 30–40 s (jitter spreads many students out); after failures it waits
+  // longer (60 s, 120 s) instead of retrying into a struggling server. Events
+  // wait in the queue meanwhile, and submit / page close still send them.
+  const stopFlushing = repeatEvery(flush, { baseMs: FLUSH_MS, jitterMs: 10_000, maxMs: 120_000 })
   const onPageHide = () => { markBack(); if (keys > 0) push('activity', { keys }); keys = 0; void flush() }
   window.addEventListener('pagehide', onPageHide)
-  disposers.push(() => { clearInterval(activityTimer); clearInterval(flushTimer); window.removeEventListener('pagehide', onPageHide) })
+  disposers.push(() => { clearInterval(activityTimer); stopFlushing(); window.removeEventListener('pagehide', onPageHide) })
 
   // Start marker (lets the admin tell "no events" from "not tracked") + screens.
   const isExtended = () => (window.screen as Screen & { isExtended?: boolean }).isExtended === true
