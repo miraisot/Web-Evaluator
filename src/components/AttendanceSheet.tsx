@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import { repeatEvery } from '../lib/timers'
 import { supabase } from '../lib/supabase'
 import { fetchAll } from '../lib/fetchAll'
 import { attendanceModeOf } from '../lib/types'
@@ -187,8 +188,10 @@ export default function AttendanceSheet() {
   }
   useEffect(() => {
     void loadAttendance()
-    const t = setInterval(loadAttendance, 5000)
-    return () => clearInterval(t)
+    // Every 15–20 s, paused while this tab is hidden (refreshes when shown).
+    // Marks made here update the sheet straight away; this only picks up
+    // students opening the exam and other invigilators' marks.
+    return repeatEvery(loadAttendance, { baseMs: 15_000, jitterMs: 5000, pauseWhenHidden: true })
   }, [ids])
 
   // Rows: every assigned student (shown before the exam starts), plus anyone

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { repeatEvery } from '../lib/timers'
 import { supabase } from '../lib/supabase'
 
 // Students who left a locked exam and want back in. Approve lets them in once
@@ -34,8 +35,8 @@ export default function ReentryRequests() {
   }
   useEffect(() => {
     void load()
-    const t = setInterval(load, 5000)
-    return () => clearInterval(t)
+    // Every 8–10 s (students wait on this), paused while the tab is hidden.
+    return repeatEvery(load, { baseMs: 8000, jitterMs: 2000, pauseWhenHidden: true })
   }, [])
 
   async function decide(r: RequestRow, approve: boolean) {

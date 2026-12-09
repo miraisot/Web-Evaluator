@@ -24,6 +24,20 @@ const storeKey = (assignmentId: string) => `web-eval:exam-session:${assignmentId
 
 export function setExamToken(t: string | null) { token = t }
 
+/**
+ * The exam page for one part calls this when it opens: the header then carries
+ * that part's own token (the one stored when its session started), or none —
+ * never another part's. It never creates a token; `openExamSession` does,
+ * once per part. Returns a cleanup that drops the header when the page closes.
+ */
+export function selectExamTokenFor(assignmentId: string): () => void {
+  token = storedExamToken(assignmentId)
+  return () => {
+    // Only clear it if it is still this part's (another page may have set its own).
+    if (token === storedExamToken(assignmentId)) token = null
+  }
+}
+
 /** Used as the Supabase client's fetch: adds the exam-session header. */
 export const examFetch: typeof fetch = (input, init) => {
   if (!token) return fetch(input, init)
