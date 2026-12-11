@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import { supabase } from '../../lib/supabase'
 import { useAuth } from '../../lib/auth'
 import { gradeSubmission, sleep } from '../../lib/aiGrade'
+import { askGradingInstructions } from '../../components/askGradingInstructions'
 import { fetchAll } from '../../lib/fetchAll'
 import type { Submission, Assignment, Project, Profile, Evaluation, Course, Category, Campus } from '../../lib/types'
 import { COURSES, courseFor, CATEGORIES, categoryFor, CAMPUSES, rubricFor } from '../../lib/types'
@@ -346,6 +347,8 @@ export default function Submissions() {
       ? '1 submission'
       : `${targets.length} submissions (~${Math.ceil(targets.length * GRADE_INTERVAL_MS / 60000)} min)`
     if (!confirm(`Auto-grade ${label} using Gemini? This runs ~1 per 5s to stay under the free-tier rate limit.`)) return
+    const instructions = await askGradingInstructions()
+    if (instructions === null) return
 
     setCancelGrading(false)
     setGrading(true)
@@ -364,6 +367,7 @@ export default function Submissions() {
           const result = await gradeSubmission({
             submissionId: r.id,
             gradedBy: profile?.id ?? null,
+            instructions,
           })
           setRows(prev => prev.map(x => x.id === r.id
             ? { ...x, evaluation: { total: result.total, max_total: result.max_total, graded_at: new Date().toISOString(), pending_manual: result.pending_manual ?? 0 } }
