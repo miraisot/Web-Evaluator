@@ -23,9 +23,11 @@ export async function gradeSubmission(opts: {
   gradedBy?: string | null
   /** Quiz: re-score paragraph answers Gemini already scored (never a faculty grade). */
   force?: boolean
+  /** Faculty wording on how strict to be and how to give partial marks (admin only). */
+  instructions?: string
 }): Promise<GradeResult> {
   const { data, error } = await supabase.functions.invoke('grade-submission', {
-    body: { submission_id: opts.submissionId, graded_by: opts.gradedBy ?? null, force: opts.force ?? false },
+    body: { submission_id: opts.submissionId, graded_by: opts.gradedBy ?? null, force: opts.force ?? false, instructions: opts.instructions || undefined },
   })
   if (error) {
     const err: Error & { status?: number } = new Error(error.message || 'Grade function failed')

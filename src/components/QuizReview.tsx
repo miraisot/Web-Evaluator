@@ -4,6 +4,7 @@ import type { Evaluation, FileMap, Quiz, QuizKey } from '../lib/types'
 import { autoScore, decodeChoice, isCodeQuestion, negativeMarks, normalizeQuiz, questionKind, quizMaxPoints, QUESTION_KIND_LABEL } from '../lib/quiz'
 import Markdown from './Markdown'
 import { AI_MARK_KEY, aiGradedIds, gradeSubmission } from '../lib/aiGrade'
+import { askGradingInstructions } from './askGradingInstructions'
 
 interface Props {
   submissionId: string
@@ -65,9 +66,11 @@ export default function QuizReview({ submissionId, projectId, answers, evaluatio
     const ungradedParas = quiz?.questions.filter(q => q.type === 'paragraph' && (answers[q.id] || '').trim() && evaluation?.scores?.[q.id] == null).length ?? 0
     const force = ungradedParas === 0
     if (force && !confirm('Every paragraph answer already has a score. Re-run AI grading on the answers the AI scored before? Scores you entered yourself stay as they are.')) return
+    const instructions = await askGradingInstructions()
+    if (instructions === null) return
     setAiBusy(true); setErr(null)
     try {
-      await gradeSubmission({ submissionId, force })
+      await gradeSubmission({ submissionId, force, instructions })
       const { data } = await supabase.from('evaluations').select('*').eq('submission_id', submissionId).maybeSingle()
       onSaved((data as Evaluation | null) ?? null)
     } catch (e) {
