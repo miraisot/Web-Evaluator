@@ -138,7 +138,7 @@ async function exportCourse(course: Course, rows: Row[], riskOf: (r: Row) => Ris
     return
   }
   const sample = rows.find(r => r.assignment.project.project_type != null)
-  const rubric = rubricFor(sample?.assignment.project.project_type)
+  const rubric = rubricFor(sample?.assignment.project.project_type, sample?.assignment.project.title)
   const header = [
     'Student Name', 'UID', 'Email', 'Campus', 'Section', 'Semester',
     'Project', 'Submitted At', 'Auto-collected', 'Attendance', 'Counted',

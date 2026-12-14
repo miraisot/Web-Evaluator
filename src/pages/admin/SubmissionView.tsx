@@ -30,7 +30,7 @@ export default function SubmissionView() {
 
   // Grading state
   const [evalRow, setEvalRow] = useState<Evaluation | null>(null)
-  const rubric = useMemo(() => rubricFor(row?.assignment.project.project_type), [row?.assignment.project.project_type])
+  const rubric = useMemo(() => rubricFor(row?.assignment.project.project_type, row?.assignment.project.title), [row?.assignment.project.project_type, row?.assignment.project.title])
   const rubricMax = useMemo(() => rubric.reduce((n, r) => n + r.max, 0), [rubric])
   const [scores, setScores] = useState<Record<string, string>>({})
   const [feedback, setFeedback] = useState('')
@@ -60,7 +60,7 @@ export default function SubmissionView() {
       setAssets((a as ProjectAsset[]) || [])
 
       const { data: ev } = await supabase.from('evaluations').select('*').eq('submission_id', id).maybeSingle()
-      const rubricForThis = rubricFor(r.assignment.project.project_type)
+      const rubricForThis = rubricFor(r.assignment.project.project_type, r.assignment.project.title)
       if (ev) {
         const e = ev as Evaluation
         setEvalRow(e)

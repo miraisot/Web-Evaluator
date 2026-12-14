@@ -182,9 +182,37 @@ export const REACT_RUBRIC: RubricCriterion[] = [
   { key: 'code_quality',  label: 'Code Quality',  max: 10, desc: 'Component structure, hooks used correctly, clean naming, no obvious bugs.' },
 ]
 
-export function rubricFor(projectType: ProjectType | undefined | null): RubricCriterion[] {
+// JU Bi-Weekly 1, 2 and 3 use their own mark schemes (from the faculty's
+// biweekly sheet): Correctness carries the test's marks, Design / UI and
+// Code Quality are 1 mark each. Keep in sync with the grade-submission function.
+const JU_DESIGN: RubricCriterion = { key: 'design', label: 'Design / UI', max: 1, desc: 'Overall visual neatness and consistent styling.' }
+const JU_QUALITY: RubricCriterion = { key: 'code_quality', label: 'Code Quality', max: 1, desc: 'Clean, readable, well-organised code.' }
+export const JU_BIWEEKLY_RUBRICS: Record<string, RubricCriterion[]> = {
+  '1': [
+    { key: 'correctness', label: 'Correctness', max: 15, desc: 'CSS Fundamentals (15): 3 selectors element/class/ID (3); specificity (2); box model (3); CSS units px/%/rem/vw (2); background colours, typography, text formatting (3); background-image/repeat/position (2).' },
+    JU_DESIGN, JU_QUALITY,
+  ],
+  '2': [
+    { key: 'correctness', label: 'Correctness', max: 20, desc: 'Flexbox, Grid and Responsive (20): Flexbox cards (5); separate Grid section (4); hover transition (3); @keyframes animation (3); media queries (3); mobile-first (2).' },
+    JU_DESIGN, JU_QUALITY,
+  ],
+  '3': [
+    { key: 'correctness', label: 'Correctness', max: 20, desc: 'JavaScript, Student Result Management (20): let/const college name and pass % (3); array of 3+ student objects (5); total/percentage function (4); grade conditionals (3); loop + innerHTML display (5).' },
+    JU_DESIGN, JU_QUALITY,
+  ],
+}
+
+/** "JU bi weekly 2" / "JU Bi-Weekly 2" -> '2', otherwise null. */
+export function juBiweeklyNumber(title: string | undefined | null): string | null {
+  const m = /^\s*JU[\s-]*bi[\s-]*weekly[\s-]*([123])\s*$/i.exec(title || '')
+  return m ? m[1] : null
+}
+
+export function rubricFor(projectType: ProjectType | undefined | null, title?: string | null): RubricCriterion[] {
   // Quizzes are scored per question, not with a rubric.
   if (projectType === 'quiz') return []
+  const ju = projectType !== 'react' ? juBiweeklyNumber(title) : null
+  if (ju) return JU_BIWEEKLY_RUBRICS[ju]
   return projectType === 'react' ? REACT_RUBRIC : HTML_RUBRIC
 }
 
