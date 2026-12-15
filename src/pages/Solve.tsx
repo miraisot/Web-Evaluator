@@ -1214,7 +1214,7 @@ export default function Solve() {
           <span>
             ⚠ Your login expired, so your latest work is not on the server yet. It is safe on this computer.
             Press <b>Sign in again</b>, then open this exam again; your work comes back.
-            (If the exam is open in two tabs, close the other one first.)
+            (This happens if you signed out on another device or browser.)
           </span>
           <button className="btn shrink-0" onClick={() => { void signOutLocal() }}>Sign in again</button>
         </div>

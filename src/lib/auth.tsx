@@ -61,7 +61,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   async function signOut() {
     forgetExamTokens()
-    await supabase.auth.signOut()
+    // 'local' = sign out of THIS browser only. The default ('global') also
+    // ended the student's login on every other device, so signing out on a
+    // lab PC or phone silently broke an exam open elsewhere: its next token
+    // refresh failed (400 "Refresh Token Not Found") and it stopped saving.
+    await supabase.auth.signOut({ scope: 'local' })
   }
 
   return <Ctx.Provider value={{ session, profile, loading, signOut }}>{children}</Ctx.Provider>

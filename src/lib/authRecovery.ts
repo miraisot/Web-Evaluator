@@ -1,7 +1,7 @@
 // Helps a page recover when the student's login has quietly expired.
 //
-// A laptop that slept, a throttled background tab, or two exam tabs refreshing
-// the same login at once can leave the browser holding an expired token. Every
+// A laptop that slept, a throttled background tab, or a sign-out on another
+// device can leave the browser holding an expired token. Every
 // request then fails with 401 ("JWT expired") and, without help, the exam page
 // just shows "Offline" forever while the student waits.
 
