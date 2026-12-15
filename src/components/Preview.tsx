@@ -2,6 +2,32 @@ import { useEffect, useRef } from 'react'
 import type { FileMap, ProjectAsset } from '../lib/types'
 
 /**
+ * The preview iframe shares the page's process (same-origin srcdoc), so a student's
+ * accidental infinite loop would freeze the whole exam screen. Insert a counter at the
+ * top of every `for / while / do` loop body in inline scripts; past the limit it throws,
+ * which ends the loop and shows an error in the exam console instead of hanging.
+ */
+const LOOP_LIMIT = 300000
+function guardLoops(doc: string): string {
+  const guard = `<script>window.__lc=0;window.__lg=function(){if(++window.__lc>${LOOP_LIMIT}){window.__lc=0;throw new Error('Infinite loop detected - check your loop condition and its update (i++).')}};<\/script>`
+  const instrumented = doc.replace(
+    /(<script(?![^>]*\bsrc=)[^>]*>)([\s\S]*?)(<\/script>)/gi,
+    (m, open: string, body: string, close: string) => {
+      if (body.includes('__exam_console')) return m
+      const patched = body
+        // for (...) {  /  while (...) {
+        .replace(/\b((?:for|while)\s*\([^()]*(?:\([^()]*\)[^()]*)*\)\s*\{)/g, '$1window.__lg();')
+        // do {
+        .replace(/\b(do\s*\{)/g, '$1window.__lg();')
+      return open + patched + close
+    }
+  )
+  return /<head[^>]*>/i.test(instrumented)
+    ? instrumented.replace(/<head[^>]*>/i, h => h + guard)
+    : guard + instrumented
+}
+
+/**
  * Live preview: builds an iframe srcdoc from the file map.
  * - index.html is used as-is
  * - inline references to styles.css / script.js are rewritten to data URLs
@@ -62,9 +88,14 @@ export default function Preview({ files, assets }: { files: FileMap; assets: Pro
     if (rootCss && !new RegExp(`data-src="styles\\.css"`).test(doc)) doc += `\n<style>${rootCss}</style>`
     if (rootJs  && !new RegExp(`data-src="script\\.js"`).test(doc))  doc += `\n<script>${rootJs}<\/script>`
 
+    doc = guardLoops(doc)
+
     const iframe = ref.current
     if (!iframe) return
-    iframe.srcdoc = doc
+    // Debounce: re-running the preview on every keystroke can run a half-typed
+    // loop (e.g. `i--` instead of `i++`) that freezes the student's whole tab.
+    const timer = window.setTimeout(() => { iframe.srcdoc = doc }, 600)
+    return () => window.clearTimeout(timer)
   }, [files, assets])
 
   return (
