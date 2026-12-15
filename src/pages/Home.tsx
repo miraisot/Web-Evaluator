@@ -23,23 +23,52 @@ export default function Home() {
   const [attendance, setAttendance] = useState<Map<string, MyAttendance>>(new Map())
 
   useEffect(() => {
-    (async () => {
-      // Paged: an admin can read every row (more than the API's 1000 cap).
-      // Students only get their own rows, so for them this is one request.
-      const [a, s] = await Promise.all([
-        fetchAll((from, to) => supabase
-          .from('assignments')
-          .select('*, project:projects(title, description, project_type)')
+    if (!profile) return
+    let cancelled = false
+    ;(async () => {
+      // This page only needs the signed-in person's own rows. Students already
+      // get only those (row-level security), but an admin can read EVERY
+      // assignment and submission, so without these filters an admin opening
+      // this page downloaded thousands of rows (many slow 1000-row pages) while
+      // an exam was running. Same rules as the database policy: the assignment
+      // is public or addressed to this email.
+      const isAdmin = profile.role === 'admin'
+      const mine = profile.email.replace(/["\\]/g, '').replace(/[%_]/g, m => `\\${m}`)
+      const nowIso = new Date().toISOString()
+      const select = '*, project:projects(title, description, project_type)'
+
+      const s = await fetchAll((from, to) => supabase
+        .from('submissions')
+        .select('id, assignment_id, submitted_at')
+        .eq('student_id', profile.id)
+        .order('id', { ascending: true })
+        .range(from, to)).catch(() => [])
+
+      // Windows that have not closed yet (open now or upcoming).
+      const open = await fetchAll((from, to) => {
+        const base = supabase.from('assignments').select(select).gte('ends_at', nowIso)
+        const scoped = isAdmin ? base.or(`is_public.eq.true,assignee_email.ilike."${mine}"`) : base
+        return scoped
           .order('starts_at', { ascending: true })
           .order('id', { ascending: true })
-          .range(from, to)).catch(() => []),
-        fetchAll((from, to) => supabase
-          .from('submissions')
-          .select('id, assignment_id, submitted_at')
-          .order('id', { ascending: true })
-          .range(from, to)).catch(() => []),
-      ])
-      setRows((a as unknown as Row[]) || [])
+          .range(from, to)
+      }).catch(() => [])
+
+      // Closed windows stay visible only if this person submitted them.
+      const haveIds = new Set((open as unknown as Row[]).map(r => r.id))
+      const missing = (s as { assignment_id: string }[])
+        .map(r => r.assignment_id)
+        .filter((id, i, all) => !haveIds.has(id) && all.indexOf(id) === i)
+      const closed: Row[] = []
+      for (let i = 0; i < missing.length; i += 100) {
+        const { data } = await supabase.from('assignments').select(select).in('id', missing.slice(i, i + 100))
+        closed.push(...((data as unknown as Row[]) || []))
+      }
+      if (cancelled) return
+
+      const a = [...(open as unknown as Row[]), ...closed].sort((x, y) =>
+        x.starts_at < y.starts_at ? -1 : x.starts_at > y.starts_at ? 1 : x.id < y.id ? -1 : 1)
+      setRows(a)
       // Attendance for exams that take it during the exam (empty before the migration).
       setAttendance(await myAttendance())
       const map: Record<string, string> = {}
@@ -49,7 +78,8 @@ export default function Home() {
       setSubmittedAt(map)
       setLoading(false)
     })()
-  }, [])
+    return () => { cancelled = true }
+  }, [profile?.id])
 
   const now = Date.now()
 

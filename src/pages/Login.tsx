@@ -6,6 +6,25 @@ import { CAMPUSES, SECTIONS, SEMESTERS, sectionLabel } from '../lib/types'
 
 type Mode = 'signin' | 'signup' | 'forgot'
 
+// Under heavy load Supabase answers with rate-limit or server errors that
+// would otherwise read like a wrong password. Say what actually happened.
+function friendlySignInError(error: { message: string; status?: number }): string {
+  const m = error.message || ''
+  if (error.status === 429 || /rate limit|too many/i.test(m)) {
+    return 'Too many people are signing in right now. Wait about a minute, then try again. Your password is probably fine.'
+  }
+  if ((error.status && error.status >= 500) || /timeout|timed out|failed to fetch|network|unavailable|gateway/i.test(m)) {
+    return 'The server is busy or unreachable. Wait a few seconds and try again. This is not a password problem.'
+  }
+  if (/email not confirmed/i.test(m)) {
+    return 'Your email is not verified yet. Open the verification email we sent you, or use "resend the email".'
+  }
+  if (/invalid login credentials/i.test(m)) {
+    return 'Email or password is incorrect. Check for typos, or use "Forgot password?".'
+  }
+  return m
+}
+
 export default function Login() {
   const { session, loading } = useAuth()
   const [mode, setMode] = useState<Mode>('signin')
@@ -82,9 +101,9 @@ export default function Login() {
     setErr(null); setInfo(null); setBusy(true)
 
     if (mode === 'signin') {
-      const { error } = await supabase.auth.signInWithPassword({ email, password })
+      const { error } = await supabase.auth.signInWithPassword({ email: email.trim(), password })
       setBusy(false)
-      if (error) setErr(error.message)
+      if (error) setErr(friendlySignInError(error))
       return
     }
 
