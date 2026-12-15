@@ -1,19 +1,20 @@
+import { lazy, Suspense } from 'react'
 import { Routes, Route, Navigate, useParams } from 'react-router-dom'
 import { AuthProvider, useAuth } from './lib/auth'
 import { supabaseConfigured } from './lib/supabase'
 import Login from './pages/Login'
-import ResetPassword from './pages/ResetPassword'
-import Home from './pages/Home'
-import Solve from './pages/Solve'
-import Results from './pages/Results'
-import ExamDone from './pages/ExamDone'
-import AdminLayout from './pages/admin/AdminLayout'
-import Projects from './pages/admin/Projects'
-import ProjectEdit from './pages/admin/ProjectEdit'
-import Assignments from './pages/admin/Assignments'
-import Submissions from './pages/admin/Submissions'
-import SubmissionView from './pages/admin/SubmissionView'
-import ExamSecurity from './pages/admin/ExamSecurity'
+const ResetPassword = lazy(() => import('./pages/ResetPassword'))
+const Home = lazy(() => import('./pages/Home'))
+const Solve = lazy(() => import('./pages/Solve'))
+const Results = lazy(() => import('./pages/Results'))
+const ExamDone = lazy(() => import('./pages/ExamDone'))
+const AdminLayout = lazy(() => import('./pages/admin/AdminLayout'))
+const Projects = lazy(() => import('./pages/admin/Projects'))
+const ProjectEdit = lazy(() => import('./pages/admin/ProjectEdit'))
+const Assignments = lazy(() => import('./pages/admin/Assignments'))
+const Submissions = lazy(() => import('./pages/admin/Submissions'))
+const SubmissionView = lazy(() => import('./pages/admin/SubmissionView'))
+const ExamSecurity = lazy(() => import('./pages/admin/ExamSecurity'))
 
 function Protected({ children, admin }: { children: JSX.Element; admin?: boolean }) {
   const { session, profile, loading } = useAuth()
@@ -53,6 +54,7 @@ export default function App() {
   if (!supabaseConfigured) return <SetupScreen />
   return (
     <AuthProvider>
+      <Suspense fallback={<div className="p-8 text-vs-mute">Loading…</div>}>
       <Routes>
         <Route path="/login" element={<Login />} />
         <Route path="/reset-password" element={<ResetPassword />} />
@@ -71,6 +73,7 @@ export default function App() {
         </Route>
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
+      </Suspense>
     </AuthProvider>
   )
 }
