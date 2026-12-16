@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import Editor, { type OnMount } from '@monaco-editor/react'
 import { configureMonaco, ensureBundledMonaco, installJsxComment } from '../lib/monacoSetup'
+import { installTypingHelp } from '../lib/typingHelp'
 
 const langForFile = (name: string) => {
   if (name.endsWith('.html')) return 'html'
@@ -73,6 +74,7 @@ export default function CodeEditor({
         editorRef.current = ed
         syncModelToValue()
         installJsxComment(ed, monaco, () => fileRef.current)
+        installTypingHelp(ed, monaco, () => fileRef.current)
         onMount?.(ed, monaco)
       }}
       loading={<div className="text-xs text-vs-mute">Loading editor…</div>}
@@ -85,8 +87,19 @@ export default function CodeEditor({
         automaticLayout: true,
         readOnly: !!readOnly,
         contextmenu: contextMenu,
-        // Exam policy: no code suggestions. Import paths are still suggested
-        // inside import strings (see monacoSetup.ts).
+        // Typing help that only finishes what the student typed: brackets,
+        // quotes, closing tags (typingHelp.ts) and tag rename.
+        autoClosingBrackets: 'languageDefined',
+        autoClosingQuotes: 'languageDefined',
+        autoClosingDelete: 'always',
+        autoSurround: 'languageDefined',
+        linkedEditing: true,
+        autoIndent: 'full',
+        matchBrackets: 'always',
+        bracketPairColorization: { enabled: true },
+        guides: { bracketPairs: 'active', indentation: true },
+        // No code suggestions (exams, practice and assignments). Import paths
+        // are still suggested inside import strings (see monacoSetup.ts).
         quickSuggestions: { other: false, comments: false, strings: true },
         wordBasedSuggestions: 'off',
         suggestOnTriggerCharacters: true,

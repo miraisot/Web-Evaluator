@@ -1,5 +1,6 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { FileMap, ProjectAsset } from '../lib/types'
+import HtmlConsole, { CONSOLE_MAX, consoleBridge, type ConsoleEntry } from './HtmlConsole'
 
 /**
  * The preview iframe shares the page's process (same-origin srcdoc), so a student's
@@ -35,6 +36,12 @@ function guardLoops(doc: string): string {
  */
 export default function Preview({ files, assets }: { files: FileMap; assets: ProjectAsset[] }) {
   const ref = useRef<HTMLIFrameElement>(null)
+  // Console state (HTML + JS pages only; React projects use ReactPreview).
+  const runRef = useRef(0)
+  const pending = useRef<ConsoleEntry[]>([])
+  const nextId = useRef(0)
+  const [entries, setEntries] = useState<ConsoleEntry[]>([])
+  const [hasJs, setHasJs] = useState(false)
 
   useEffect(() => {
     const html = files['index.html'] ?? ''
@@ -88,22 +95,75 @@ export default function Preview({ files, assets }: { files: FileMap; assets: Pro
     if (rootCss && !new RegExp(`data-src="styles\\.css"`).test(doc)) doc += `\n<style>${rootCss}</style>`
     if (rootJs  && !new RegExp(`data-src="script\\.js"`).test(doc))  doc += `\n<script>${rootJs}<\/script>`
 
+    // The console only matters when the page runs JavaScript.
+    const runsJs = /<script\b/i.test(doc)
+
     doc = guardLoops(doc)
 
     const iframe = ref.current
     if (!iframe) return
     // Debounce: re-running the preview on every keystroke can run a half-typed
     // loop (e.g. `i--` instead of `i++`) that freezes the student's whole tab.
-    const timer = window.setTimeout(() => { iframe.srcdoc = doc }, 600)
+    const timer = window.setTimeout(() => {
+      const run = ++runRef.current
+      // The console bridge goes first so it sees every log and error.
+      const bridge = runsJs ? consoleBridge(run) : ''
+      const page = !bridge ? doc
+        : /<head[^>]*>/i.test(doc) ? doc.replace(/<head[^>]*>/i, h => h + bridge)
+        : bridge + doc
+      pending.current = []
+      setEntries([])
+      setHasJs(runsJs)
+      iframe.srcdoc = page
+    }, 600)
     return () => window.clearTimeout(timer)
   }, [files, assets])
 
+  // Console messages from the preview page. Only the current run of our own
+  // iframe is accepted; messages are batched so a chatty page can't flood
+  // React with renders.
+  useEffect(() => {
+    let flushTimer = 0
+    const flush = () => {
+      flushTimer = 0
+      const batch = pending.current
+      pending.current = []
+      if (batch.length) setEntries(prev => [...prev, ...batch].slice(-(CONSOLE_MAX + 50)))
+    }
+    const onMessage = (e: MessageEvent) => {
+      if (e.source !== ref.current?.contentWindow) return
+      const d = e.data as { __examConsole?: number; level?: string; text?: unknown } | null
+      if (!d || d.__examConsole !== runRef.current) return
+      if (d.level === 'clear') {
+        pending.current = []
+        setEntries([])
+        return
+      }
+      const level = (['log', 'info', 'warn', 'error', 'debug'] as const).find(l => l === d.level) ?? 'log'
+      pending.current.push({ id: nextId.current++, level, text: String(d.text ?? '') })
+      if (!flushTimer) flushTimer = window.setTimeout(flush, 100)
+    }
+    window.addEventListener('message', onMessage)
+    return () => { window.removeEventListener('message', onMessage); window.clearTimeout(flushTimer) }
+  }, [])
+
+  const wrapperRef = useRef<HTMLDivElement>(null)
+
   return (
-    <iframe
-      ref={ref}
-      title="preview"
-      sandbox="allow-scripts allow-forms allow-same-origin"
-      className="w-full h-full bg-white"
-    />
+    <div ref={wrapperRef} className="w-full h-full flex flex-col bg-white">
+      <iframe
+        ref={ref}
+        title="preview"
+        sandbox="allow-scripts allow-forms allow-same-origin"
+        className="w-full flex-1 min-h-0 bg-white"
+      />
+      {hasJs && (
+        <HtmlConsole
+          entries={entries}
+          onClear={() => { pending.current = []; setEntries([]) }}
+          containerRef={wrapperRef}
+        />
+      )}
+    </div>
   )
 }

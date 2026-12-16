@@ -1,5 +1,6 @@
 import { loader, type Monaco } from '@monaco-editor/react'
 import type { editor as MonacoEditorNS, Position } from 'monaco-editor'
+import { registerLinkedTags } from './typingHelp'
 
 // Editor setup shared by every Monaco instance in the app.
 //
@@ -8,8 +9,10 @@ import type { editor as MonacoEditorNS, Position } from 'monaco-editor'
 //    missing) left students with an uneditable editor in the WEB 301 mock
 //    test. If the bundled copy ever fails to load, @monaco-editor/react
 //    falls back to its default CDN copy, so the editor still opens.
-// 2. Exam policy for suggestions: no code completion, only import-path
-//    completion for files that exist in the project.
+// 2. Suggestion policy (exams, practice and assignments alike): no code
+//    completion in JS, HTML or CSS, only import-path completion for files
+//    that exist in the project. Typing help that only finishes what the
+//    student typed (closing tags, tag rename) lives in typingHelp.ts.
 // 3. Red underlines for syntax errors and unknown names in JS/JSX.
 // 4. Cmd/Ctrl + / inside JSX inserts {/* */} instead of //.
 //
@@ -155,6 +158,21 @@ export function configureMonaco(monaco: Monaco) {
     }
   }
 
+  // Same policy for HTML and CSS: no tag / attribute / property suggestions.
+  // Everything else (colors, hovers, formatting, folding) stays as it was.
+  const htmlApi = (monaco as unknown as { html?: CssHtmlApi }).html
+    ?? (monaco.languages as unknown as { html?: CssHtmlApi }).html
+  const cssApi = (monaco as unknown as { css?: CssHtmlApi }).css
+    ?? (monaco.languages as unknown as { css?: CssHtmlApi }).css
+  for (const d of [htmlApi?.htmlDefaults, cssApi?.cssDefaults, cssApi?.scssDefaults, cssApi?.lessDefaults]) {
+    if (d && typeof d.setModeConfiguration === 'function') {
+      d.setModeConfiguration({ ...d.modeConfiguration, completionItems: false })
+    }
+  }
+
+  // Tag rename: editing an open tag's name edits its close tag too.
+  registerLinkedTags(monaco)
+
   // Import-path completion only: suggests relative paths of project files
   // while the cursor is inside the quotes of an import / require.
   monaco.languages.registerCompletionItemProvider(['typescript', 'javascript'], {
@@ -196,6 +214,13 @@ interface TsDefaults {
   setModeConfiguration?(o: object): void
 }
 interface TsApi { typescriptDefaults: TsDefaults; javascriptDefaults: TsDefaults }
+interface ModeDefaults { modeConfiguration: object; setModeConfiguration(o: object): void }
+interface CssHtmlApi {
+  htmlDefaults?: ModeDefaults
+  cssDefaults?: ModeDefaults
+  scssDefaults?: ModeDefaults
+  lessDefaults?: ModeDefaults
+}
 
 // ---------------------------------------------------------------------------
 // Cmd/Ctrl + / that knows about JSX.
