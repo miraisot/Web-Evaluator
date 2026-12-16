@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useParams, useNavigate } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../lib/auth'
@@ -7,7 +7,8 @@ import ProblemsPanel from '../components/ProblemsPanel'
 import { setProjectFiles } from '../lib/monacoSetup'
 import type { Monaco } from '@monaco-editor/react'
 import Preview from '../components/Preview'
-import ReactPreview from '../components/ReactPreview'
+// Sandpack is large; only React projects need it, so load it on demand.
+const ReactPreview = lazy(() => import('../components/ReactPreview'))
 import Markdown from '../components/Markdown'
 import FileTree from '../components/FileTree'
 import QuizTaker from '../components/QuizTaker'
@@ -17,6 +18,7 @@ import { exitExam, inSafeExamBrowser, showExamDone } from '../lib/seb'
 import { attendanceCheckin, examHeartbeat, myAttendance, openExamSession, reentryStatus, requestAdmission } from '../lib/examGate'
 import { GATE_MESSAGES, selectExamTokenFor, type GateFailure } from '../lib/examSession'
 import { randomBetween, repeatEvery } from '../lib/timers'
+import { isAuthError, refreshLogin, signOutLocal } from '../lib/authRecovery'
 import { startExamTracker, type ExamTracker } from '../lib/examTracker'
 import ExamStartCheck, { type ProctoringSettings } from '../components/ExamStartCheck'
 import ProctoringPanel, { type ProctoringPanelHandle } from '../components/ProctoringPanel'
@@ -155,7 +157,7 @@ export default function Solve() {
   }, [examSessionOpen, assignmentId])
   const [autoSubmitError, setAutoSubmitError] = useState<string | null>(null)
   // 'pending' = changed and kept on this computer, not yet sent to the server.
-  const [saveStatus, setSaveStatus] = useState<'idle' | 'pending' | 'saving' | 'saved' | 'offline' | 'refused'>('idle')
+  const [saveStatus, setSaveStatus] = useState<'idle' | 'pending' | 'saving' | 'saved' | 'offline' | 'refused' | 'signedout'>('idle')
   const [lastSavedAt, setLastSavedAt] = useState<Date | null>(null)
 
   // Panel layout (persisted in localStorage so it survives reloads)
@@ -407,9 +409,12 @@ export default function Solve() {
     // Network errors in a row: each one doubles the wait (max 4×), so a
     // struggling server isn't hammered with retries. The work stays local.
     let failures = 0
+    // Set once the login can't be renewed: stop calling the server until the
+    // student signs in again (the work stays on this computer).
+    let loginDead = false
 
     async function flush() {
-      if (!dirtyRef.current || inFlightRef.current) return
+      if (loginDead || !dirtyRef.current || inFlightRef.current) return
       inFlightRef.current = true
       dirtyRef.current = false
       lastSentAtRef.current = Date.now()
@@ -430,6 +435,21 @@ export default function Solve() {
         // Keep dirty so we retry; show "offline" so the student knows the
         // local save is still happening even if the server didn't take it.
         dirtyRef.current = true
+        // An expired login (401 / JWT expired): renew it and retry within a
+        // few seconds. If it can't be renewed, say so instead of "Offline".
+        if (isAuthError(error)) {
+          const r = await refreshLogin()
+          if (cancelled) return
+          if (r === 'expired') {
+            loginDead = true
+            setSaveStatus('signedout')
+            return
+          }
+          lastSentAtRef.current = failures === 0 ? 0 : Date.now() // first time: retry on the next tick
+          setSaveStatus('offline')
+          failures = Math.min(failures + 1, 2)
+          return
+        }
         // 42501 = the database refused the save (exam session not valid for
         // this page): retrying won't help, a Reload will. Anything else is
         // treated as a network blip and simply retried.
@@ -515,9 +535,10 @@ export default function Solve() {
     return () => { stopped = true; stop() }
   }, [gateError, assignmentId])
 
-  // Attendance during the exam: refresh the student's mark every 30–40 s so
+  // Attendance during the exam: refresh the student's mark every 90–120 s so
   // the badge changes soon after the invigilator marks them (it only shows the
-  // mark; counting is decided by the database).
+  // mark; counting is decided by the database). This used to be 30–40 s and was
+  // the busiest call of the whole exam, for a badge that rarely changes.
   const duringExam = Boolean(assignment) && attendanceModeOf(assignment!) === 'during'
   useEffect(() => {
     if (!duringExam || !assignmentId || gateError || err) return
@@ -528,7 +549,7 @@ export default function Solve() {
       if (!stopped && m.has(assignmentId)) setMyAtt(m.get(assignmentId)!)
     }
     void check()
-    const stop = repeatEvery(check, { baseMs: 30_000, jitterMs: 10_000 })
+    const stop = repeatEvery(check, { baseMs: 90_000, jitterMs: 30_000, maxMs: 300_000 })
     return () => { stopped = true; stop() }
   }, [duringExam, assignmentId, gateError, err])
 
@@ -927,6 +948,14 @@ export default function Solve() {
     setSubmitting(false)
     // Proctoring keeps running; the student can retry. Their work stays on
     // this computer (the local draft is only removed after a successful submit).
+    if (error && isAuthError(error)) {
+      // Expired login: renew it, and if that works ask for one more press of Submit.
+      if ((await refreshLogin()) === 'expired') {
+        setSaveStatus('signedout')
+        return alert('Your login expired. Your work is safe on this computer.\n\nPress "Sign in again" at the top, sign in, open this exam again and press Submit.')
+      }
+      return alert('Your connection was renewed. Your work is safe. Press Submit once more.')
+    }
     if (error) {
       if (error.code === '42501') setSaveStatus('refused') // shows the Reload banner
       return alert(error.code === '42501'
@@ -1081,14 +1110,16 @@ export default function Solve() {
             type="button"
             onClick={() => saveNowRef.current?.()}
             className={`text-xs bg-transparent border-0 p-0 cursor-pointer ${
-              saveStatus === 'offline' || saveStatus === 'refused'
+              saveStatus === 'offline' || saveStatus === 'refused' || saveStatus === 'signedout'
                 ? 'text-amber-300'
                 : saveStatus === 'saved'
                 ? 'text-emerald-300'
                 : 'text-vs-mute'
             }`}
             title={
-              (saveStatus === 'refused'
+              (saveStatus === 'signedout'
+                ? 'Your login expired. Sign in again; your work is kept on this computer.'
+                : saveStatus === 'refused'
                 ? 'The server did not accept the save. Press Reload; your work is kept on this computer.'
                 : saveStatus === 'offline'
                 ? 'Server save failed — retrying. Your work is still kept on this computer.'
@@ -1106,6 +1137,7 @@ export default function Solve() {
                 ? `✓ Saved${lastSavedAt ? ` ${lastSavedAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ''}`
               : saveStatus === 'offline' ? '⚠ Offline (kept on this computer)'
               : saveStatus === 'refused' ? '⚠ Not saved to server: press Reload'
+              : saveStatus === 'signedout' ? '⚠ Login expired: sign in again'
               : '· Autosave on'}
           </button>
           {trackingOn && (
@@ -1172,6 +1204,19 @@ export default function Solve() {
             If it asks for the invigilator, raise your hand.
           </span>
           <button className="btn shrink-0" onClick={() => window.location.reload()}>Reload</button>
+        </div>
+      )}
+
+      {/* The login expired and could not be renewed: say so plainly instead of
+          leaving the student on "Offline". Work is kept on this computer. */}
+      {saveStatus === 'signedout' && !sessionLost && !autoSubmitted && (
+        <div className="shrink-0 px-4 py-2 text-sm flex items-center justify-between gap-4 bg-amber-900/40 border-b border-amber-700 text-amber-200">
+          <span>
+            ⚠ Your login expired, so your latest work is not on the server yet. It is safe on this computer.
+            Press <b>Sign in again</b>, then open this exam again; your work comes back.
+            (This happens if you signed out on another device or browser.)
+          </span>
+          <button className="btn shrink-0" onClick={() => { void signOutLocal() }}>Sign in again</button>
         </div>
       )}
 
@@ -1475,7 +1520,7 @@ export default function Solve() {
             </div>
             <div className="flex-1 min-h-0">
               {assignment.project.project_type === 'react'
-                ? <ReactPreview files={files} assets={assets} approvedFrom={approvedPackagesFrom} />
+                ? <Suspense fallback={<div className="p-4 text-vs-mute text-sm">Loading preview…</div>}><ReactPreview files={files} assets={assets} approvedFrom={approvedPackagesFrom} /></Suspense>
                 : <Preview files={files} assets={assets} />}
             </div>
           </section>

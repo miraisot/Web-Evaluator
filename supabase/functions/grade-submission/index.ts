@@ -29,7 +29,19 @@ const REACT_RUBRIC: Criterion[] = [
   { key: 'code_quality',  label: 'Code Quality',  max: 10, desc: 'Component structure, hooks used correctly, clean naming, no obvious bugs.' },
 ]
 
-function rubricFor(projectType: string | undefined | null): Criterion[] {
+// JU Bi-Weekly 1/2/3: Correctness carries the test's marks, Design / UI and
+// Code Quality are 1 mark each. Keep in sync with src/lib/types.ts.
+const JU_DESIGN: Criterion = { key: 'design', label: 'Design / UI', max: 1, desc: 'Overall visual neatness and consistent styling.' }
+const JU_QUALITY: Criterion = { key: 'code_quality', label: 'Code Quality', max: 1, desc: 'Clean, readable, well-organised code.' }
+const JU_BIWEEKLY: Record<string, Criterion[]> = {
+  '1': [{ key: 'correctness', label: 'Correctness', max: 15, desc: 'CSS Fundamentals (15): 3 selectors element/class/ID (3); specificity (2); box model (3); CSS units px/%/rem/vw (2); background colours, typography, text formatting (3); background-image/repeat/position (2).' }, JU_DESIGN, JU_QUALITY],
+  '2': [{ key: 'correctness', label: 'Correctness', max: 20, desc: 'Flexbox, Grid and Responsive (20): Flexbox cards (5); separate Grid section (4); hover transition (3); @keyframes animation (3); media queries (3); mobile-first (2).' }, JU_DESIGN, JU_QUALITY],
+  '3': [{ key: 'correctness', label: 'Correctness', max: 20, desc: 'JavaScript, Student Result Management (20): let/const college name and pass % (3); array of 3+ student objects (5); total/percentage function (4); grade conditionals (3); loop + innerHTML display (5).' }, JU_DESIGN, JU_QUALITY],
+}
+
+function rubricFor(projectType: string | undefined | null, title?: string | null): Criterion[] {
+  const m = projectType !== 'react' ? /^\s*JU[\s-]*bi[\s-]*weekly[\s-]*([123])\s*$/i.exec(title || '') : null
+  if (m) return JU_BIWEEKLY[m[1]]
   return projectType === 'react' ? REACT_RUBRIC : HTML_RUBRIC
 }
 
@@ -245,7 +257,7 @@ Deno.serve(async (req) => {
     })
   }
 
-  const rubric = rubricFor(project.project_type)
+  const rubric = rubricFor(project.project_type, project.title)
   const prompt = buildPrompt(project.title, project.description, project.project_type, rubric, files, who.isAdmin ? cleanInstructions(body.instructions) : '')
 
   const parsed = await callGemini(key, model, prompt)

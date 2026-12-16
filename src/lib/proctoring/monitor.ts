@@ -18,7 +18,9 @@ const MODEL_BASE = (import.meta.env.VITE_PROCTORING_MODEL_BASE as string | undef
 const FACE_MODEL = `${MODEL_BASE}/face_landmarker/face_landmarker/float16/1/face_landmarker.task`
 const PHONE_MODEL = `${MODEL_BASE}/object_detector/efficientdet_lite0/int8/1/efficientdet_lite0.tflite`
 
-const FACE_EVERY_MS = 300
+// Every 600 ms is plenty: the shortest alert threshold is 1.5 s (analyzer.ts),
+// and each face pass is the heaviest recurring job on a student's machine.
+const FACE_EVERY_MS = 600
 const PHONE_EVERY_MS = 1000
 const FROZEN_MS = 5000 // no new video frames for this long = camera stopped
 

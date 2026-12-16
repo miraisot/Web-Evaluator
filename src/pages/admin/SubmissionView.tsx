@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { supabase } from '../../lib/supabase'
 import ExamActivity from '../../components/ExamActivity'
@@ -6,7 +6,7 @@ import { useAuth } from '../../lib/auth'
 import CodeEditor from '../../components/CodeEditor'
 import FileTree from '../../components/FileTree'
 import Preview from '../../components/Preview'
-import ReactPreview from '../../components/ReactPreview'
+const ReactPreview = lazy(() => import('../../components/ReactPreview'))
 import QuizReview from '../../components/QuizReview'
 import type { Evaluation, Profile, ProjectAsset, ProjectType, Submission } from '../../lib/types'
 import { rubricFor } from '../../lib/types'
@@ -30,7 +30,7 @@ export default function SubmissionView() {
 
   // Grading state
   const [evalRow, setEvalRow] = useState<Evaluation | null>(null)
-  const rubric = useMemo(() => rubricFor(row?.assignment.project.project_type), [row?.assignment.project.project_type])
+  const rubric = useMemo(() => rubricFor(row?.assignment.project.project_type, row?.assignment.project.title), [row?.assignment.project.project_type, row?.assignment.project.title])
   const rubricMax = useMemo(() => rubric.reduce((n, r) => n + r.max, 0), [rubric])
   const [scores, setScores] = useState<Record<string, string>>({})
   const [feedback, setFeedback] = useState('')
@@ -60,7 +60,7 @@ export default function SubmissionView() {
       setAssets((a as ProjectAsset[]) || [])
 
       const { data: ev } = await supabase.from('evaluations').select('*').eq('submission_id', id).maybeSingle()
-      const rubricForThis = rubricFor(r.assignment.project.project_type)
+      const rubricForThis = rubricFor(r.assignment.project.project_type, r.assignment.project.title)
       if (ev) {
         const e = ev as Evaluation
         setEvalRow(e)
@@ -182,7 +182,7 @@ export default function SubmissionView() {
         </section>
         <section className="w-[40%] border-l border-vs-border">
           {row.assignment.project.project_type === 'react'
-            ? <ReactPreview files={files} assets={assets} />
+            ? <Suspense fallback={<div className="p-4 text-vs-mute text-sm">Loading preview…</div>}><ReactPreview files={files} assets={assets} /></Suspense>
             : <Preview files={files} assets={assets} />}
         </section>
       </div>

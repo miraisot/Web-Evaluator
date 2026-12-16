@@ -6,6 +6,32 @@ import { CAMPUSES, SECTIONS, SEMESTERS, sectionLabel } from '../lib/types'
 
 type Mode = 'signin' | 'signup' | 'forgot'
 
+// Under heavy load Supabase answers with rate-limit or server errors that
+// would otherwise read like a wrong password. Say what actually happened.
+function friendlySignInError(error: { message: string; status?: number }): string {
+  const m = error.message || ''
+  if (error.status === 429 || /rate limit|too many/i.test(m)) {
+    return 'Too many people are signing in right now. Wait about a minute, then try again. Your password is probably fine.'
+  }
+  if ((error.status && error.status >= 500) || /timeout|timed out|failed to fetch|network|unavailable|gateway/i.test(m)) {
+    return 'The server is busy or unreachable. Wait a few seconds and try again. This is not a password problem.'
+  }
+  if (/email not confirmed/i.test(m)) {
+    return 'Your email is not verified yet. Open the verification email we sent you, or use "resend the email".'
+  }
+  if (/invalid login credentials/i.test(m)) {
+    return 'Email or password is incorrect. Check for typos, or use "Forgot password?".'
+  }
+  return m
+}
+
+/** Rate-limited or server busy / unreachable: worth retrying automatically. */
+function isRetryableSignInError(error: { message: string; status?: number }): boolean {
+  const m = error.message || ''
+  return error.status === 429 || (error.status !== undefined && error.status >= 500)
+    || /rate limit|too many|timeout|timed out|failed to fetch|network|unavailable|gateway/i.test(m)
+}
+
 export default function Login() {
   const { session, loading } = useAuth()
   const [mode, setMode] = useState<Mode>('signin')
@@ -82,10 +108,26 @@ export default function Login() {
     setErr(null); setInfo(null); setBusy(true)
 
     if (mode === 'signin') {
-      const { error } = await supabase.auth.signInWithPassword({ email, password })
-      setBusy(false)
-      if (error) setErr(error.message)
-      return
+      // A whole classroom shares one public IP, and Supabase limits sign-ins
+      // per IP: in a load test only 30 of 100 simultaneous sign-ins got in on
+      // the first try. Rate-limit and busy-server answers are retried here by
+      // themselves, with a growing random wait so the class spreads out,
+      // instead of making every student press the button again at once.
+      const MAX_TRIES = 8
+      for (let attempt = 1; ; attempt++) {
+        const { error } = await supabase.auth.signInWithPassword({ email: email.trim(), password })
+        if (!error) { setBusy(false); setInfo(null); return }
+        if (!isRetryableSignInError(error) || attempt >= MAX_TRIES) {
+          setBusy(false); setInfo(null)
+          setErr(friendlySignInError(error))
+          return
+        }
+        const waitS = Math.round(Math.min(60, 10 * attempt) + Math.random() * 15)
+        for (let left = waitS; left > 0; left--) {
+          setInfo(`Many people are signing in right now. Trying again by itself in ${left} s (try ${attempt + 1} of ${MAX_TRIES}). Keep this page open.`)
+          await new Promise(r => setTimeout(r, 1000))
+        }
+      }
     }
 
     if (mode === 'forgot') {
