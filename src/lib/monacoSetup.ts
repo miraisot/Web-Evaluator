@@ -1,5 +1,5 @@
 import { loader, type Monaco } from '@monaco-editor/react'
-import type { editor as MonacoEditorNS, Position } from 'monaco-editor'
+import type { editor as MonacoEditorNS, languages as MonacoLanguages, Position } from 'monaco-editor'
 import { registerLinkedTags } from './typingHelp'
 
 // Editor setup shared by every Monaco instance in the app.
@@ -11,7 +11,8 @@ import { registerLinkedTags } from './typingHelp'
 //    falls back to its default CDN copy, so the editor still opens.
 // 2. Suggestion policy (exams, practice and assignments alike): no code
 //    completion in JS, HTML or CSS, only import-path completion for files
-//    that exist in the project. Typing help that only finishes what the
+//    that exist in the project. Exception: projects that opt in through
+//    allowsCodeSuggestions (types.ts), while their editor is open. Typing help that only finishes what the
 //    student typed (closing tags, tag rename) lives in typingHelp.ts.
 // 3. Red underlines for syntax errors and unknown names in JS/JSX.
 // 4. Cmd/Ctrl + / inside JSX inserts {/* */} instead of //.
@@ -23,6 +24,7 @@ import { registerLinkedTags } from './typingHelp'
 type MonacoEditor = MonacoEditorNS.IStandaloneCodeEditor
 
 let bundled: Promise<void> | null = null
+let bundleLoaded = false
 
 /** Points @monaco-editor/react at the bundled Monaco. Safe to call repeatedly. */
 export function ensureBundledMonaco(): Promise<void> {
@@ -47,6 +49,7 @@ export function ensureBundledMonaco(): Promise<void> {
           },
         }
         loader.config({ monaco })
+        bundleLoaded = true
       } catch (e) {
         // Fall back to the CDN copy rather than leaving the student without an editor.
         // eslint-disable-next-line no-console
@@ -86,6 +89,26 @@ export function relativeImport(from: string, to: string): string {
 
 let configured = false
 
+// Monaco registers its completion providers once per page and cannot remove
+// them later, so they are registered behind this switch. It is on only while
+// an editor that allows suggestions is open: moving from such an exam to
+// another one never carries suggestions over.
+let codeSuggestions = false
+export function setCodeSuggestions(on: boolean) { codeSuggestions = on }
+
+function gateCompletionProviders(monaco: Monaco) {
+  const languages = monaco.languages
+  type Register = typeof MonacoLanguages.registerCompletionItemProvider
+  const register: Register = languages.registerCompletionItemProvider.bind(languages)
+  const gated: Register = (selector, provider) => register(selector, {
+    ...(provider.triggerCharacters ? { triggerCharacters: provider.triggerCharacters } : {}),
+    provideCompletionItems: (...args) => (codeSuggestions ? provider.provideCompletionItems(...args) : { suggestions: [] }),
+    ...(provider.resolveCompletionItem ? { resolveCompletionItem: provider.resolveCompletionItem.bind(provider) } : {}),
+  })
+  languages.registerCompletionItemProvider = gated
+  return register
+}
+
 // TypeScript diagnostics that are noise in a browser sandbox with no
 // node_modules and no type definitions. Everything else is underlined —
 // syntax errors and unknown names (2304, e.g. a misspelled variable) included.
@@ -110,6 +133,12 @@ const IGNORED = [
 export function configureMonaco(monaco: Monaco) {
   if (configured) return
   configured = true
+  // The CDN fallback copy keeps suggestions off everywhere: the switch is only
+  // known to work with the bundled editor.
+  const gated = bundleLoaded
+  const registerUngated = gated
+    ? gateCompletionProviders(monaco)
+    : monaco.languages.registerCompletionItemProvider.bind(monaco.languages)
 
   const ts = (monaco as unknown as { typescript?: TsApi }).typescript
     ?? (monaco.languages as unknown as { typescript?: TsApi }).typescript
@@ -128,7 +157,7 @@ export function configureMonaco(monaco: Monaco) {
       noImplicitAny: false,
     }
     const modes = {
-      completionItems: false, // no code suggestions in exams; import paths come from our provider
+      completionItems: gated, // behind setCodeSuggestions; import paths come from our provider
       hovers: true,
       documentSymbols: true,
       definitions: true,
@@ -158,7 +187,7 @@ export function configureMonaco(monaco: Monaco) {
     }
   }
 
-  // Same policy for HTML and CSS: no tag / attribute / property suggestions.
+  // Same policy for HTML and CSS tag / attribute / property suggestions.
   // Everything else (colors, hovers, formatting, folding) stays as it was.
   const htmlApi = (monaco as unknown as { html?: CssHtmlApi }).html
     ?? (monaco.languages as unknown as { html?: CssHtmlApi }).html
@@ -166,7 +195,7 @@ export function configureMonaco(monaco: Monaco) {
     ?? (monaco.languages as unknown as { css?: CssHtmlApi }).css
   for (const d of [htmlApi?.htmlDefaults, cssApi?.cssDefaults, cssApi?.scssDefaults, cssApi?.lessDefaults]) {
     if (d && typeof d.setModeConfiguration === 'function') {
-      d.setModeConfiguration({ ...d.modeConfiguration, completionItems: false })
+      d.setModeConfiguration({ ...d.modeConfiguration, completionItems: gated })
     }
   }
 
@@ -175,7 +204,7 @@ export function configureMonaco(monaco: Monaco) {
 
   // Import-path completion only: suggests relative paths of project files
   // while the cursor is inside the quotes of an import / require.
-  monaco.languages.registerCompletionItemProvider(['typescript', 'javascript'], {
+  registerUngated(['typescript', 'javascript'], {
     triggerCharacters: ["'", '"', '/', '.'],
     provideCompletionItems(model: MonacoEditorNS.ITextModel, position: Position) {
       const before = model.getLineContent(position.lineNumber).slice(0, position.column - 1)
