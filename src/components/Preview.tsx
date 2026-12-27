@@ -9,8 +9,22 @@ import HtmlConsole, { CONSOLE_MAX, consoleBridge, type ConsoleEntry } from './Ht
  * which ends the loop and shows an error in the exam console instead of hanging.
  */
 const LOOP_LIMIT = 300000
+
+/**
+ * alert / confirm / prompt work in the preview, but each one blocks the whole exam
+ * screen until it is closed. A loop or timer that keeps opening them would lock the
+ * student out, so past this many without a click or key press the next one throws
+ * (which ends the loop and shows in the exam console).
+ */
+const DIALOG_LIMIT = 10
+const DIALOG_GUARD = `(function(){var n=0,reset=function(e){if(e.isTrusted)n=0};
+['pointerdown','keydown'].forEach(function(t){window.addEventListener(t,reset,true)});
+['alert','confirm','prompt'].forEach(function(k){var o=window[k];window[k]=function(){
+if(++n>${DIALOG_LIMIT})throw new Error('Too many popups in a row - check the loop or timer that calls '+k+'().');
+return o.apply(window,arguments)}})})();`
+
 function guardLoops(doc: string): string {
-  const guard = `<script>window.__lc=0;window.__lg=function(){if(++window.__lc>${LOOP_LIMIT}){window.__lc=0;throw new Error('Infinite loop detected - check your loop condition and its update (i++).')}};<\/script>`
+  const guard = `<script>window.__lc=0;window.__lg=function(){if(++window.__lc>${LOOP_LIMIT}){window.__lc=0;throw new Error('Infinite loop detected - check your loop condition and its update (i++).')}};${DIALOG_GUARD}<\/script>`
   const instrumented = doc.replace(
     /(<script(?![^>]*\bsrc=)[^>]*>)([\s\S]*?)(<\/script>)/gi,
     (m, open: string, body: string, close: string) => {
@@ -154,7 +168,7 @@ export default function Preview({ files, assets }: { files: FileMap; assets: Pro
       <iframe
         ref={ref}
         title="preview"
-        sandbox="allow-scripts allow-forms allow-same-origin"
+        sandbox="allow-scripts allow-forms allow-same-origin allow-modals"
         className="w-full flex-1 min-h-0 bg-white"
       />
       {hasJs && (

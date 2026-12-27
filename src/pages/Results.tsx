@@ -6,7 +6,7 @@ import BrandLogo from '../components/BrandLogo'
 import Markdown from '../components/Markdown'
 import { decodeChoice, isCodeQuestion, normalizeQuiz, questionKind, QUESTION_KIND_LABEL } from '../lib/quiz'
 import type { Assignment, Evaluation, FileMap, Project } from '../lib/types'
-import { attendanceModeOf } from '../lib/types'
+import { attendanceModeOf, juEndSemRubric } from '../lib/types'
 import { myAttendance } from '../lib/examGate'
 
 // Student's own result for one assignment. Read-only: this page only reads
@@ -131,6 +131,11 @@ function ResultView({ row, submittedAt, files, ev }: { row: Row; submittedAt: st
   const pct = ev.max_total > 0 ? Math.round((ev.total / ev.max_total) * 100) : null
   const isQuiz = row.project?.project_type === 'quiz'
   const quiz = normalizeQuiz(row.project?.quiz)
+  // JU End Sem: show the paper's points in the paper's order, with their marks.
+  const endSem = juEndSemRubric(row.project?.title)
+  const criteria = endSem
+    ? endSem.filter(c => scores[c.key] != null).map(c => ({ key: c.key, label: c.label, max: c.max as number | null }))
+    : Object.keys(scores).map(k => ({ key: k, label: labelFor(k), max: null as number | null }))
 
   return (
     <>
@@ -202,11 +207,11 @@ function ResultView({ row, submittedAt, files, ev }: { row: Row; submittedAt: st
       }) : Object.keys(scores).length > 0 && (
         <div className="card space-y-3">
           <div className="label">Marks by criterion</div>
-          {Object.entries(scores).map(([k, v]) => (
+          {criteria.map(({ key: k, label, max }) => (
             <div key={k} className="border-b border-vs-border last:border-0 pb-2 last:pb-0">
               <div className="flex justify-between text-sm">
-                <span>{labelFor(k)}</span>
-                <span className="text-white">{fmt(Number(v) || 0)}</span>
+                <span>{label}</span>
+                <span className="text-white">{fmt(Number(scores[k]) || 0)}{max != null && ` / ${max}`}</span>
               </div>
               {notes[k]?.trim() && <div className="text-xs text-vs-mute mt-1 whitespace-pre-wrap">{notes[k]}</div>}
             </div>
