@@ -39,7 +39,56 @@ const JU_BIWEEKLY: Record<string, Criterion[]> = {
   '3': [{ key: 'correctness', label: 'Correctness', max: 20, desc: 'JavaScript, Student Result Management (20): let/const college name and pass % (3); array of 3+ student objects (5); total/percentage function (4); grade conditionals (3); loop + innerHTML display (5).' }, JU_DESIGN, JU_QUALITY],
 }
 
+// JU End Sem Sets A-D: one criterion per marked point of the paper, in the
+// paper's own words and marks (15 per question). Keys and labels are the same
+// in every set so exports line up. Keep in sync with src/lib/types.ts.
+type JuQ1 = { item: string; items: string; name: string; value: string; common: string; cols: number; width: number; example: string; invalid: string }
+type JuQ2 = { items: string; header: string; second: string; extra: string }
+const JU_END_SEM_Q1: Record<string, JuQ1> = {
+  A: { item: 'book', items: 'books', name: 'title', value: 'pages', common: 'word', cols: 3, width: 600, example: 'River Tales, 180', invalid: 'text instead of pages, or pages outside 1 to 2000' },
+  B: { item: 'product', items: 'products', name: 'name', value: 'price', common: 'word', cols: 4, width: 700, example: 'Desk Lamp, 750', invalid: 'text instead of a price, or a price outside 1 to 5000' },
+  C: { item: 'employee', items: 'employees', name: 'name', value: 'age', common: 'surname', cols: 2, width: 500, example: 'Kabir Jain, 34', invalid: 'text instead of an age, or an age outside 18 to 60' },
+  D: { item: 'movie', items: 'movies', name: 'title', value: 'rating', common: 'word', cols: 3, width: 650, example: 'Silver Lake, 7.5', invalid: 'text instead of a rating, or a rating outside 1 to 10' },
+}
+const JU_END_SEM_Q2: Record<string, JuQ2> = {
+  A: { items: 'albums', header: 'No., Title, Code, Letters', second: 'title', extra: 'a code, which is the first 3 characters of the title in capitals, and the number of characters in the title' },
+  B: { items: 'tasks', header: 'No., Title, Status, Owner', second: 'title', extra: 'the status as “Done” or “Pending” instead of true or false, and the owner as “User 1”, using the userId' },
+  C: { items: 'posts', header: 'No., Title, Words, Preview', second: 'title', extra: 'the number of words in the title, and only the first 30 characters of the body as a preview' },
+  D: { items: 'comments', header: 'No., Email, Username, Length', second: 'email', extra: 'the username, which is the part of the email before @, and the number of characters in the body as the length' },
+}
+const juEndSemQ1 = (q: JuQ1): Criterion[] => [
+  { key: 'q1_html_page', label: 'HTML: search box, button, count, cards area', max: 2, desc: `A search box with a label, an “Add ${q.item}” button, a line for the result count, and an area for the ${q.item} cards.` },
+  { key: 'q1_css_grid', label: 'CSS: card grid', max: 2, desc: `Show the cards in a grid of ${q.cols} equal columns with a gap.` },
+  { key: 'q1_css_responsive', label: 'CSS: 1 column on small screens', max: 1, desc: `At ${q.width}px and below, show 1 column.` },
+  { key: 'q1_js_array', label: 'JS: array of 5 records shown as cards', max: 1, desc: `Create an array of objects containing the id, ${q.name} and ${q.value} of ${q.items}. Start with 5 records, and use one common ${q.common} in exactly two ${q.name}s. Show them as cards when the page opens.` },
+  { key: 'q1_js_prompt', label: 'JS: one prompt, Cancel adds nothing', max: 1, desc: `“Add ${q.item}” opens only one prompt. The user types the ${q.name} and ${q.value} together, such as ${q.example}. Pressing Cancel adds nothing.` },
+  { key: 'q1_js_add', label: 'JS: split text and add new card', max: 3, desc: `Split the text into a ${q.name} and a number, add them to the array as a new object, and show the new card at once.` },
+  { key: 'q1_js_validation', label: 'JS: alert on invalid input', max: 2, desc: `A blank ${q.name}, ${q.invalid} shows an alert and adds nothing.` },
+  { key: 'q1_js_search', label: 'JS: keyup search', max: 2, desc: `On keyup, show only ${q.items} whose ${q.name} contains the search text, ignoring capitals. Clearing the box shows every ${q.item} again.` },
+  { key: 'q1_js_count', label: 'JS: result count', max: 1, desc: `Show the count, such as “Showing 2 of 5”, or “No ${q.item} found” when there are none.` },
+]
+const juEndSemQ2 = (q: JuQ2): Criterion[] => [
+  { key: 'q2_html_controls', label: 'HTML: load button and message line', max: 1, desc: `A “Load ${q.items}” button and a message line.` },
+  { key: 'q2_html_table', label: 'HTML: table with header row', max: 2, desc: `A table with a proper header row: ${q.header}. The table body must be empty in the HTML file.` },
+  { key: 'q2_css_table', label: 'CSS: borders, padding, header colour', max: 1, desc: 'Give the table borders and cell padding, and give the header row its own background colour.' },
+  { key: 'q2_css_rows', label: 'CSS: striped rows and hover', max: 2, desc: 'Shade every second row, and change a row’s colour when the mouse is over it.' },
+  { key: 'q2_js_fetch', label: 'JS: fetch and show first 8 records', max: 3, desc: `Pressing “Load ${q.items}” fetches the data and creates one table row for each of the first 8 records, with id and ${q.second}.` },
+  { key: 'q2_js_columns', label: 'JS: two calculated columns', max: 3, desc: `Each row also shows ${q.extra}.` },
+  { key: 'q2_js_messages', label: 'JS: loading and error messages', max: 2, desc: `Show “Loading...” while waiting, and “Could not load ${q.items}” if the computer is offline.` },
+  { key: 'q2_js_no_repeat', label: 'JS: no repeated rows', max: 1, desc: 'Pressing the button again must not repeat the rows.' },
+]
+
+/** Mark scheme for "JU End Sem Set A Q1" ... "JU End Sem Set D Q2", otherwise null. */
+function juEndSemRubric(title: string | undefined | null): Criterion[] | null {
+  const m = /^\s*JU\s+End\s+Sem\s+Set\s+([A-D])\s+Q([12])\s*$/i.exec(title || '')
+  if (!m) return null
+  const set = m[1].toUpperCase()
+  return m[2] === '1' ? juEndSemQ1(JU_END_SEM_Q1[set]) : juEndSemQ2(JU_END_SEM_Q2[set])
+}
+
 function rubricFor(projectType: string | undefined | null, title?: string | null): Criterion[] {
+  const endSem = projectType !== 'react' ? juEndSemRubric(title) : null
+  if (endSem) return endSem
   const m = projectType !== 'react' ? /^\s*JU[\s-]*bi[\s-]*weekly[\s-]*([123])\s*$/i.exec(title || '') : null
   if (m) return JU_BIWEEKLY[m[1]]
   return projectType === 'react' ? REACT_RUBRIC : HTML_RUBRIC
@@ -85,6 +134,12 @@ function buildPrompt(title: string, description: string, projectType: string, ru
     '}',
   ].join('\n')
 
+  // The end-sem paper gives every mark for execution, so slips that break a
+  // point do cost marks there.
+  const standard = projectType !== 'react' && juEndSemRubric(title)
+    ? 'Grading standard: EXECUTION, as the exam paper states: each point must work when tested. Trace the code carefully. Give full marks for a point only if it would work as written when run, partial marks only when a separate part of that point works, and 0 when nothing in it works. Do not add or remove marks for design taste or code style. Do not give marks for something that is not in the submission.'
+    : 'Grading standard: MODERATE. Not too easy and not too tough. Give partial marks within each criterion for work that is partly done or partly correct, and do not use all-or-nothing marking. Small slips (typos, minor styling differences, a missing semicolon) do not cost marks on their own. Do not give marks for something that is not in the submission.'
+
   return `You are an experienced web development instructor grading a student's submission.
 
 PROJECT: ${title}
@@ -99,7 +154,7 @@ ${clipFiles(files)}
 Grade this submission against these criteria:
 ${criteria}
 
-Grading standard: MODERATE. Not too easy and not too tough. Give partial marks within each criterion for work that is partly done or partly correct, and do not use all-or-nothing marking. Small slips (typos, minor styling differences, a missing semicolon) do not cost marks on their own. Do not give marks for something that is not in the submission.
+${standard}
 ${teacherNote(instructions)}
 Return STRICT JSON only, matching exactly this shape:
 ${jsonShape}`

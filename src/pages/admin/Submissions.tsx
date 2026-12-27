@@ -5,7 +5,7 @@ import { useAuth } from '../../lib/auth'
 import { gradeSubmission, sleep } from '../../lib/aiGrade'
 import { askGradingInstructions } from '../../components/askGradingInstructions'
 import { fetchAll } from '../../lib/fetchAll'
-import type { Submission, Assignment, Project, Profile, Evaluation, Course, Category, Campus } from '../../lib/types'
+import type { Submission, Assignment, Project, Profile, Evaluation, Course, Category, Campus, RubricCriterion } from '../../lib/types'
 import { COURSES, courseFor, CATEGORIES, categoryFor, CAMPUSES, rubricFor } from '../../lib/types'
 import { assessRisk, REPEAT_FLAG_THRESHOLD, RISK_BADGE, summaryKey, type CodeGrowth, type IntegritySummary, type Risk, type RiskLevel, type SnapshotStats } from '../../lib/integrity'
 
@@ -137,8 +137,14 @@ async function exportCourse(course: Course, rows: Row[], riskOf: (r: Row) => Ris
     alert(`Could not load the grades for the export: ${(e as Error).message}\nTry again in a moment.`)
     return
   }
-  const sample = rows.find(r => r.assignment.project.project_type != null)
-  const rubric = rubricFor(sample?.assignment.project.project_type, sample?.assignment.project.title)
+  // Projects in one course can have different mark schemes (JU End Sem Q1 and
+  // Q2 have their own criteria), so the columns cover every project exported.
+  const criteria = new Map<string, RubricCriterion>()
+  for (const { assignment: { project } } of rows) {
+    if (project.project_type == null) continue
+    for (const c of rubricFor(project.project_type, project.title)) if (!criteria.has(c.key)) criteria.set(c.key, c)
+  }
+  const rubric = [...criteria.values()]
   const header = [
     'Student Name', 'UID', 'Email', 'Campus', 'Section', 'Semester',
     'Project', 'Submitted At', 'Auto-collected', 'Attendance', 'Counted',
