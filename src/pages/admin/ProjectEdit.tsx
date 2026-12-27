@@ -1,5 +1,11 @@
 import { ChangeEvent, useEffect, useMemo, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
+import { toast } from '../../lib/toast'
+import { deleteWithUndo, notDeleted } from '../../lib/undo'
+import { checkUpload } from '../../lib/uploads'
+import { withRetry } from '../../lib/retry'
+import { BACK } from '../../components/ScrollMemory'
+import { LoadError } from '../../components/ListStates'
 import { supabase } from '../../lib/supabase'
 import CodeEditor from '../../components/CodeEditor'
 import MarkdownEditor from '../../components/MarkdownEditor'
@@ -31,11 +37,11 @@ function AssetTree({ assets, onRemove }: { assets: ProjectAsset[]; onRemove: (a:
           <div className="text-xs uppercase tracking-wide text-vs-mute mb-2">
             {key === '/' ? '(root)' : `📁 ${key}`} · <span className="normal-case">{items.length}</span>
           </div>
-          <ul className="grid grid-cols-2 md:grid-cols-3 gap-3">
+          <ul className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
             {items.map(a => (
               <li key={a.id} className="border border-vs-border rounded p-2 text-sm flex items-center gap-3">
                 {a.content_type?.startsWith('image/') ? (
-                  <img src={a.public_url} alt="" className="w-12 h-12 object-cover rounded bg-vs-bg" />
+                  <img src={a.public_url} alt="" width={48} height={48} loading="lazy" decoding="async" className="w-12 h-12 shrink-0 object-cover rounded bg-vs-bg" />
                 ) : (
                   <div className="w-12 h-12 grid place-items-center bg-vs-bg rounded text-xs text-vs-mute">
                     {(a.name.split('.').pop() || 'file').slice(0,4)}
@@ -50,7 +56,7 @@ function AssetTree({ assets, onRemove }: { assets: ProjectAsset[]; onRemove: (a:
                       className="text-xs text-vs-mute hover:text-vs-text"
                       onClick={() => navigator.clipboard.writeText(a.name)}
                     >copy path</button>
-                    <button className="text-xs text-red-400 hover:underline" onClick={() => onRemove(a)}>remove</button>
+                    <button className="text-xs text-bad hover:underline" onClick={() => onRemove(a)}>remove</button>
                   </div>
                 </div>
               </li>
@@ -75,26 +81,42 @@ export default function ProjectEdit() {
   const [quiz, setQuiz] = useState<Quiz>(emptyQuiz())
   const [quizKey, setQuizKey] = useState<QuizKey>({})
   const [submissionCount, setSubmissionCount] = useState(0)
+  const [loadError, setLoadError] = useState<string | null>(null)
 
   async function load() {
     if (!id) return
-    const { data: p } = await supabase.from('projects').select('*').eq('id', id).maybeSingle()
-    if (p) {
+    setLoadError(null)
+    try {
+      // Every part must arrive before the editor opens: with a key that failed
+      // to load, "Save" would replace the real answer key with an empty one.
+      const [p, k, a, n] = await Promise.all([
+        withRetry(() => supabase.from('projects').select('*').eq('id', id).maybeSingle()),
+        withRetry(() => supabase.from('quiz_answer_keys').select('answers').eq('project_id', id).maybeSingle()),
+        withRetry(() => supabase.from('project_assets').select('*').eq('project_id', id).order('name')),
+        withRetry(async () => {
+          const { count, error } = await supabase
+            .from('submissions')
+            .select('id, assignment:assignments!inner(project_id)', { count: 'exact', head: true })
+            .eq('assignment.project_id', id)
+          return { data: count, error }
+        }),
+      ])
+      if (!p) { setLoadError('this project no longer exists.'); return }
       setProject(p as Project)
       setFiles((p as Project).starter_files || {})
       if ((p as Project).project_type === 'quiz') {
         setQuiz(normalizeQuiz((p as Project).quiz))
-        const { data: k } = await supabase.from('quiz_answer_keys').select('answers').eq('project_id', id).maybeSingle()
         setQuizKey(((k as { answers?: QuizKey } | null)?.answers) || {})
-        const { count } = await supabase
-          .from('submissions')
-          .select('id, assignment:assignments!inner(project_id)', { count: 'exact', head: true })
-          .eq('assignment.project_id', id)
-        setSubmissionCount(count || 0)
+        setSubmissionCount(n || 0)
       }
-    }
-    const { data: a } = await supabase.from('project_assets').select('*').eq('project_id', id).order('name')
-    setAssets((a as ProjectAsset[]) || [])
+      setAssets(notDeleted((a as ProjectAsset[]) || []))
+    } catch (e) { setLoadError((e as Error).message) }
+  }
+  // After an upload only the file list changed; reloading everything would
+  // throw away unsaved edits.
+  async function loadAssets() {
+    try { setAssets(notDeleted((await withRetry(() => supabase.from('project_assets').select('*').eq('project_id', id!).order('name'))) as ProjectAsset[])) }
+    catch (e) { toast.error(`Could not refresh the file list: ${(e as Error).message}`, { action: { label: 'Try again', run: () => void loadAssets() } }) }
   }
   useEffect(() => { load() }, [id])
 
@@ -110,11 +132,11 @@ export default function ProjectEdit() {
       .from('projects')
       .update({ title: project.title, description: project.description, quiz })
       .eq('id', project.id)
-    if (error) { setSaving(false); return alert(error.message) }
+    if (error) { setSaving(false); return toast.error(error.message) }
     const { error: kErr } = await supabase
       .from('quiz_answer_keys')
       .upsert({ project_id: project.id, answers: key, updated_at: new Date().toISOString() }, { onConflict: 'project_id' })
-    if (kErr) { setSaving(false); return alert(`Questions saved, but the answer key failed: ${kErr.message}`) }
+    if (kErr) { setSaving(false); return toast.error(`Questions saved, but the answer key failed: ${kErr.message}`) }
     setQuizKey(key)
     if (submissionCount > 0 && confirm(
       `Saved. ${submissionCount} submission(s) already exist for this quiz.\n\n` +
@@ -122,11 +144,11 @@ export default function ProjectEdit() {
     )) {
       const { data, error: rErr } = await supabase.rpc('regrade_quiz_project', { p_project_id: project.id })
       setSaving(false)
-      if (rErr) return alert(`Re-score failed: ${rErr.message}`)
-      return alert(`Re-scored ${data ?? 0} submission(s).`)
+      if (rErr) return toast.error(`Re-score failed: ${rErr.message}`)
+      return toast.success(`Re-scored ${data ?? 0} submission(s).`)
     }
     setSaving(false)
-    alert('Saved')
+    toast.success('Saved')
   }
 
   async function save() {
@@ -145,31 +167,28 @@ export default function ProjectEdit() {
       })
       .eq('id', project.id)
     setSaving(false)
-    if (error) return alert(error.message)
-    alert('Saved')
+    if (error) return toast.error(error.message)
+    toast.success('Saved')
   }
 
   async function uploadExpectedOutput(e: ChangeEvent<HTMLInputElement>) {
     if (!project || !e.target.files?.[0]) return
     const file = e.target.files[0]
-    if (!file.type.startsWith('image/')) {
+    const checked = await checkUpload(file, true)
+    if ('error' in checked) {
       e.target.value = ''
-      return alert('Please choose an image file (PNG, JPG, WebP, SVG, etc.)')
+      return toast.error(`${file.name}: ${checked.error}`)
     }
     setUploadingExpected(true)
     // Fixed path per project so re-uploads replace the previous one.
     const ext = (file.name.split('.').pop() || 'png').toLowerCase().replace(/[^a-z0-9]/g, '') || 'png'
     const storagePath = `${project.id}/__expected_output.${ext}`
-    // Remove any previously saved expected output at a different extension.
-    if (project.expected_output_path && project.expected_output_path !== storagePath) {
-      await supabase.storage.from('project-assets').remove([project.expected_output_path])
-    }
     const { error } = await supabase.storage.from('project-assets').upload(storagePath, file, {
       cacheControl: '3600',
       upsert: true,
-      contentType: file.type || 'image/png',
+      contentType: checked.type,
     })
-    if (error) { setUploadingExpected(false); e.target.value = ''; return alert(error.message) }
+    if (error) { setUploadingExpected(false); e.target.value = ''; return toast.error(error.message) }
     const { data: pub } = supabase.storage.from('project-assets').getPublicUrl(storagePath)
     // Cache-bust so the preview updates immediately after a replace.
     const url = `${pub.publicUrl}?v=${Date.now()}`
@@ -179,7 +198,11 @@ export default function ProjectEdit() {
       .eq('id', project.id)
     setUploadingExpected(false)
     e.target.value = ''
-    if (upErr) return alert(upErr.message)
+    if (upErr) return toast.error(upErr.message)
+    // The old picture (another extension) goes only once the new one is in place.
+    if (project.expected_output_path && project.expected_output_path !== storagePath) {
+      await supabase.storage.from('project-assets').remove([project.expected_output_path])
+    }
     setProject({ ...project, expected_output_url: url, expected_output_path: storagePath })
   }
 
@@ -193,7 +216,7 @@ export default function ProjectEdit() {
       .from('projects')
       .update({ expected_output_url: null, expected_output_path: null })
       .eq('id', project.id)
-    if (error) return alert(error.message)
+    if (error) return toast.error(error.message)
     setProject({ ...project, expected_output_url: null, expected_output_path: null })
   }
 
@@ -226,12 +249,14 @@ export default function ProjectEdit() {
       const relTail = sanitizePath(relTailRaw)
       const assetName = base ? `${base}/${relTail}` : relTail
       const storagePath = `${id}/${assetName}`
+      const checked = await checkUpload(file)
+      if ('error' in checked) { toast.error(`${assetName}: ${checked.error}`); continue }
       const { error } = await supabase.storage.from('project-assets').upload(storagePath, file, {
         cacheControl: '3600',
         upsert: true,
-        contentType: file.type || 'application/octet-stream',
+        contentType: checked.type,
       })
-      if (error) { alert(`${assetName}: ${error.message}`); continue }
+      if (error) { toast.error(`${assetName}: ${error.message}`); continue }
       const { data: pub } = supabase.storage.from('project-assets').getPublicUrl(storagePath)
 
       // Upsert (same name replaces old record)
@@ -242,21 +267,30 @@ export default function ProjectEdit() {
         name: assetName,
         storage_path: storagePath,
         public_url: pub.publicUrl,
-        content_type: file.type || null,
+        content_type: checked.type,
         size_bytes: file.size,
       })
-      if (insErr) alert(`${assetName} record: ${insErr.message}`)
+      if (insErr) toast.error(`${assetName} record: ${insErr.message}`)
     }
     setUploading(false)
     e.target.value = ''
-    load()
+    void loadAssets()
   }
 
-  async function removeAsset(a: ProjectAsset) {
-    if (!confirm(`Remove asset "${a.name}"?`)) return
-    await supabase.storage.from('project-assets').remove([a.storage_path])
-    await supabase.from('project_assets').delete().eq('id', a.id)
-    load()
+  function removeAsset(a: ProjectAsset) {
+    deleteWithUndo({
+      id: a.id, text: `"${a.name}" removed`,
+      hide: () => setAssets(list => list.filter(x => x.id !== a.id)),
+      restore: () => setAssets(list => (list.some(x => x.id === a.id) ? list : [...list, a].sort((x, y) => x.name.localeCompare(y.name)))),
+      run: async () => {
+        // The record first: if this fails, the file students use is still there.
+        const { error } = await supabase.from('project_assets').delete().eq('id', a.id)
+        if (error) return error.message
+        const { error: fileErr } = await supabase.storage.from('project-assets').remove([a.storage_path])
+        if (fileErr) toast.error(`"${a.name}" was removed from the project, but its file is still stored: ${fileErr.message}`)
+        return null
+      },
+    })
   }
 
   const [starterFolders, setStarterFolders] = useState<string[]>([])
@@ -270,7 +304,7 @@ export default function ProjectEdit() {
     if (!raw) return
     const name = cleanStarterPath(raw)
     if (!name) return
-    if (files[name] != null) return alert('Already exists')
+    if (files[name] != null) return toast.error('Already exists')
     setFiles(f => ({ ...f, [name]: '' }))
     setActive(name)
   }
@@ -307,12 +341,13 @@ export default function ProjectEdit() {
     )
   }, [files, starterFolders])
 
+  if (loadError) return <LoadError what="this project" message={loadError} onRetry={() => void load()} />
   if (!project) return <div className="text-vs-mute">Loading…</div>
 
   return (
     <div className="space-y-6">
       <div className="flex items-center gap-3">
-        <Link to="/admin/projects" className="text-vs-mute hover:text-vs-text text-sm">← Projects</Link>
+        <Link to="/admin/projects" state={BACK} className="text-vs-mute hover:text-vs-text text-sm">← Projects</Link>
         <h2 className="font-semibold">{project.title}</h2>
         <span className={`text-[10px] px-1.5 py-0.5 rounded uppercase tracking-wide ${projectTypePill(project.project_type)}`}>
           {projectTypeLabel(project.project_type)}
@@ -346,7 +381,7 @@ export default function ProjectEdit() {
               </span>
             </label>
             {submissionCount > 0 && (
-              <div className="text-xs text-amber-300">
+              <div className="text-xs text-warn">
                 {submissionCount} submission(s) exist. After saving you can re-score them.
               </div>
             )}
@@ -391,7 +426,7 @@ export default function ProjectEdit() {
                       <span className="truncate">📁 {dir}</span>
                       <span className="opacity-0 group-hover:opacity-100 flex gap-2">
                         <button className="hover:text-vs-text" onClick={() => addStarterFile(dir)} title="New file">+</button>
-                        <button className="hover:text-red-400" onClick={() => removeStarterFolder(dir)} title="Delete folder">×</button>
+                        <button className="hover:text-bad" onClick={() => removeStarterFolder(dir)} title="Delete folder">×</button>
                       </span>
                     </div>
                   )}
@@ -405,7 +440,7 @@ export default function ProjectEdit() {
                             onClick={() => setActive(n)}
                             title={n}
                           >{label}</button>
-                          <button onClick={() => removeFile(n)} className="opacity-0 group-hover:opacity-100 text-xs text-vs-mute hover:text-red-400 px-2">×</button>
+                          <button onClick={() => removeFile(n)} className="opacity-0 group-hover:opacity-100 text-xs text-vs-mute hover:text-bad px-2">×</button>
                         </li>
                       )
                     })}
@@ -494,7 +529,7 @@ export default function ProjectEdit() {
               <input type="file" accept="image/*" hidden onChange={uploadExpectedOutput} disabled={uploadingExpected} />
             </label>
             {project.expected_output_url && (
-              <button className="btn-ghost text-red-400" onClick={removeExpectedOutput}>Remove</button>
+              <button className="btn-ghost text-bad" onClick={removeExpectedOutput}>Remove</button>
             )}
           </div>
         </div>
@@ -503,6 +538,8 @@ export default function ProjectEdit() {
             <img
               src={project.expected_output_url}
               alt="Expected output"
+              loading="lazy"
+              decoding="async"
               className="max-h-80 rounded border border-vs-border bg-vs-bg"
             />
           </a>

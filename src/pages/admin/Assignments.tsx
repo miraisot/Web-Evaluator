@@ -1,6 +1,14 @@
 import { FormEvent, useEffect, useMemo, useState } from 'react'
+import { toast } from '../../lib/toast'
 import { supabase } from '../../lib/supabase'
 import { fetchAll } from '../../lib/fetchAll'
+import { withRetry } from '../../lib/retry'
+import { deleteWithUndo, notDeleted } from '../../lib/undo'
+import Field, { focusFirstError, isEmail } from '../../components/Field'
+import VirtualList from '../../components/VirtualList'
+import { usePageState } from '../../lib/pageState'
+import { useDebounced } from '../../lib/useDebounced'
+import { EmptyState, LoadError, SkeletonList } from '../../components/ListStates'
 import type { Assignment, AttendanceMode, Project, Category, Course, Campus, SebConfig } from '../../lib/types'
 import { attendanceModeOf, CATEGORIES, categoryFor, COURSES, courseFor, CAMPUSES, BATCHES } from '../../lib/types'
 
@@ -54,8 +62,8 @@ const prettyLocal = (v: string) => {
 }
 
 export default function Assignments() {
-  const [projects, setProjects] = useState<Project[]>([])
-  const [rows, setRows] = useState<Row[]>([])
+  const [projects, setProjects] = usePageState<Project[]>('asg.projects', [])
+  const [rows, setRows] = usePageState<Row[]>('asg.rows', [])
   const [projectId, setProjectId] = useState('')
   const [emails, setEmails] = useState('')
   const [isPublic, setIsPublic] = useState(false)
@@ -70,8 +78,9 @@ export default function Assignments() {
   const [starts, setStarts] = useState(toLocalInput(new Date().toISOString()))
   const [ends, setEnds] = useState(toLocalInput(new Date(Date.now()+2*3600_000).toISOString()))
   const [busy, setBusy] = useState(false)
-  const [filterProject, setFilterProject] = useState('')
-  const [query, setQuery] = useState('')
+  const [errors, setErrors] = useState<Partial<Record<'project' | 'emails' | 'roster' | 'starts' | 'ends', string>>>({})
+  const [filterProject, setFilterProject] = usePageState('asg.project', '')
+  const [query, setQuery] = usePageState('asg.query', '')
   // Bulk time change: selected assignment ids and the new window for them.
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [bulkStarts, setBulkStarts] = useState('')
@@ -85,21 +94,28 @@ export default function Assignments() {
   const [attendanceMode, setAttendanceMode] = useState<AttendanceMode>('off')
   const [bulkAdmission, setBulkAdmission] = useState<'keep' | AttendanceMode>('keep')
 
+  const [loading, setLoading] = useState(rows.length === 0)
+  const [loadError, setLoadError] = useState<string | null>(null)
+
   async function load() {
-    const [{ data: p }, a, { data: sc }] = await Promise.all([
-      supabase.from('projects').select('id, title, project_type, category').order('created_at', { ascending: false }),
+    try { await loadLists(); setLoadError(null) }
+    catch (e) { setLoadError((e as Error).message) } // the rows on screen stay
+    finally { setLoading(false) }
+  }
+  async function loadLists() {
+    const [p, a, sc] = await Promise.all([
+      withRetry(() => supabase.from('projects').select('id, title, project_type, category').order('created_at', { ascending: false })),
       // Paged: there are more than 1000 assignments, the API's per-request cap.
       fetchAll((from, to) => supabase.from('assignments')
         .select('*, project:projects(title, project_type, category)')
         .order('created_at', { ascending: false })
         .order('id', { ascending: true })
-        .range(from, to))
-        .catch(e => { console.error('[assignments] load failed:', e); return [] }),
-      supabase.from('seb_configs').select('*').order('created_at', { ascending: false }),
+        .range(from, to)),
+      withRetry(() => supabase.from('seb_configs').select('*').order('created_at', { ascending: false })),
     ])
     setSebConfigs((sc as SebConfig[]) || [])
     setProjects((p as Project[]) || [])
-    setRows((a as unknown as Row[]) || [])
+    setRows(notDeleted((a as unknown as Row[]) || []))
   }
   useEffect(() => { load() }, [])
   // True once migration_attendance_during.sql has added the column.
@@ -117,17 +133,24 @@ export default function Assignments() {
     let cancelled = false
     setRosterLoading(true)
     ;(async () => {
-      const { data, error } = await supabase
+      // Paged: one request returns at most 1000 students, and the rest would
+      // silently not get the exam.
+      const data = await fetchAll((from, to) => supabase
         .from('student_roster')
         .select('email, name, campus, batch')
         .in('campus', [...rosterCampuses])
         .in('batch', [...rosterBatches])
         .order('email', { ascending: true })
+        .range(from, to))
       if (cancelled) return
       setRosterLoading(false)
-      if (error) { alert(error.message); return }
       setRosterPreview((data as { email: string; name: string | null; campus: Campus | null; batch: string }[]) || [])
-    })()
+    })().catch(e => {
+      if (cancelled) return
+      setRosterLoading(false)
+      setRosterPreview([]) // never assign from a half-loaded list
+      toast.error(`Could not load the roster: ${(e as Error).message}`)
+    })
     return () => { cancelled = true }
   }, [mode, rosterCampuses, rosterBatches])
 
@@ -139,10 +162,20 @@ export default function Assignments() {
 
   async function create(e: FormEvent) {
     e.preventDefault()
-    if (!projectId) return alert('Pick a project')
+    const typed = [...new Set(emails.split(/[\s,;]+/).filter(Boolean))]
+    const bad = typed.filter(s => !isEmail(s))
+    const found: typeof errors = {}
+    if (!projectId) found.project = 'Pick the project to assign.'
+    if (mode === 'emails' && !typed.length) found.emails = 'Add at least one student email.'
+    else if (mode === 'emails' && bad.length) found.emails = `Not ${bad.length === 1 ? 'an email address' : 'email addresses'}: ${bad.slice(0, 5).join(', ')}${bad.length > 5 ? ` and ${bad.length - 5} more` : ''}`
+    if (mode === 'roster' && !rosterPreview.length) found.roster = rosterLoading ? 'Still looking up the students. Try again in a moment.' : 'Pick a campus and batch that have students.'
+    if (!starts) found.starts = 'Set when it opens.'
+    if (!ends) found.ends = 'Set when it closes.'
+    else if (starts && new Date(ends) <= new Date(starts)) found.ends = 'It must close after it opens.'
+    setErrors(found)
+    if (Object.keys(found).length) { focusFirstError(e.currentTarget as HTMLElement); return }
     const startsISO = new Date(starts).toISOString()
     const endsISO = new Date(ends).toISOString()
-    if (new Date(endsISO) <= new Date(startsISO)) return alert('End must be after start')
     setBusy(true)
     // Re-saving an existing assignment only moves its times, in place. Never
     // delete and re-insert: deleting an assignment also deletes the students'
@@ -153,59 +186,69 @@ export default function Assignments() {
     // per-email flow" — keeps RLS and the student view unchanged.
     let effectiveEmails = emails
     if (mode === 'roster') {
-      if (!rosterPreview.length) { setBusy(false); return alert('Pick campus(es) and batch(es) that have students') }
       effectiveEmails = rosterPreview.map(r => r.email).join(',')
     }
     if (isPublic) {
       // At most one public row per project.
       const { data: existing, error: readErr } = await supabase.from('assignments')
         .select('id').eq('project_id', projectId).eq('is_public', true).maybeSingle()
-      if (readErr) { setBusy(false); return alert(readErr.message) }
+      if (readErr) { setBusy(false); return toast.error(readErr.message) }
       const { error } = existing
         ? await supabase.from('assignments').update(times).eq('id', existing.id)
         : await supabase.from('assignments').insert({
             project_id: projectId, assignee_email: null, is_public: true, ...times,
           })
       setBusy(false)
-      if (error) return alert(explain(error.message))
-      alert(existing ? 'Times updated for everyone.' : 'Published to everyone.')
+      if (error) return toast.error(explain(error.message))
+      toast.success(existing ? 'Times updated for everyone.' : 'Published to everyone.')
     } else {
       const list = [...new Set(effectiveEmails.split(/[\s,;\n]+/).map(s => s.trim().toLowerCase()).filter(Boolean))]
-      if (!list.length) { setBusy(false); return alert('Add at least one email, pick a campus + batch, or tick "Publish to everyone"') }
-      const { data: existing, error: readErr } = await supabase.from('assignments')
-        .select('id, assignee_email').eq('project_id', projectId).eq('is_public', false)
-      if (readErr) { setBusy(false); return alert(readErr.message) }
-      const idByEmail = new Map((existing || []).map(a => [String(a.assignee_email).toLowerCase(), a.id as string]))
+      let existing: { id: string; assignee_email: string | null }[]
+      try {
+        existing = await fetchAll((from, to) => supabase.from('assignments')
+          .select('id, assignee_email').eq('project_id', projectId).eq('is_public', false)
+          .order('id', { ascending: true }).range(from, to))
+      } catch (e) { setBusy(false); return toast.error((e as Error).message) }
+      const idByEmail = new Map(existing.map(a => [String(a.assignee_email).toLowerCase(), a.id as string]))
       const updateIds = list.filter(email => idByEmail.has(email)).map(email => idByEmail.get(email)!)
       const inserts = list.filter(email => !idByEmail.has(email)).map(email => ({
         project_id: projectId, assignee_email: email, is_public: false, ...times,
       }))
-      if (updateIds.length) {
-        const { error } = await supabase.from('assignments').update(times).in('id', updateIds)
-        if (error) { setBusy(false); return alert(explain(error.message)) }
+      // In parts: the ids travel in the address, which has a length limit.
+      for (let i = 0; i < updateIds.length; i += 100) {
+        const { error } = await supabase.from('assignments').update(times).in('id', updateIds.slice(i, i + 100))
+        if (error) { setBusy(false); return toast.error(`Stopped after ${i} of ${updateIds.length}: ${explain(error.message)}`) }
       }
       if (inserts.length) {
         const { error } = await supabase.from('assignments').insert(inserts)
-        if (error) { setBusy(false); return alert(explain(error.message)) }
+        if (error) { setBusy(false); return toast.error(explain(error.message)) }
       }
       setBusy(false)
       setEmails('')
-      alert(`Times updated for ${updateIds.length}, newly assigned ${inserts.length}.`)
+      toast.success(`Times updated for ${updateIds.length}, newly assigned ${inserts.length}.`)
     }
     load()
   }
 
-  async function remove(a: Row) {
+  function remove(a: Row) {
     const whose = a.is_public ? "every student's" : "this student's"
     if (!confirm(`Remove this assignment? This also permanently deletes ${whose} saved draft and submission for it.`)) return
-    await supabase.from('assignments').delete().eq('id', a.id)
-    load()
+    const at = rows.indexOf(a)
+    deleteWithUndo({
+      id: a.id, text: `Assignment removed: ${a.assignee_email ?? 'everyone'}`,
+      hide: () => {
+        setRows(rs => rs.filter(r => r.id !== a.id))
+        setSelected(sel => { const next = new Set(sel); next.delete(a.id); return next })
+      },
+      restore: () => setRows(rs => (rs.some(r => r.id === a.id) ? rs : [...rs.slice(0, at), a, ...rs.slice(at)])),
+      run: async () => (await supabase.from('assignments').delete().eq('id', a.id)).error?.message ?? null,
+    })
   }
 
-  const q = query.trim().toLowerCase()
-  const shown = rows.filter(r =>
+  const q = useDebounced(query).trim().toLowerCase()
+  const shown = useMemo(() => rows.filter(r =>
     (!filterProject || r.project_id === filterProject) &&
-    (!q || r.project.title.toLowerCase().includes(q) || (r.assignee_email || '').toLowerCase().includes(q)))
+    (!q || r.project.title.toLowerCase().includes(q) || (r.assignee_email || '').toLowerCase().includes(q))), [rows, filterProject, q])
 
   const grouped = useMemo(() => {
     const byCat = new Map<Category, Map<Course, Row[]>>()
@@ -269,10 +312,10 @@ export default function Assignments() {
   // Moves the selected assignments' times in place: the same rows stay, so
   // students' drafts and submissions are untouched.
   async function applyBulk() {
-    if (!bulkStarts || !bulkEnds) return alert('Set the new start and end')
+    if (!bulkStarts || !bulkEnds) return toast.error('Set the new start and end')
     const startsISO = new Date(bulkStarts).toISOString()
     const endsISO = new Date(bulkEnds).toISOString()
-    if (new Date(endsISO) <= new Date(startsISO)) return alert('End must be after start')
+    if (new Date(endsISO) <= new Date(startsISO)) return toast.error('End must be after start')
     const ids = [...selected]
     const patch: Record<string, string | boolean | null> = { starts_at: startsISO, ends_at: endsISO }
     let sebNote = ''
@@ -287,14 +330,30 @@ export default function Assignments() {
       sebNote += `\nAttendance: ${ATTENDANCE_LABEL[bulkAdmission]}`
     }
     if (!confirm(`Change ${ids.length} assignment(s) to ${prettyLocal(bulkStarts)} → ${prettyLocal(bulkEnds)}?${sebNote}`)) return
+    // What the changed columns held before, for Undo.
+    const before = new Map<string, string[]>()
+    for (const r of rows) {
+      if (!selected.has(r.id)) continue
+      const old = JSON.stringify(Object.fromEntries(Object.keys(patch).map(k => [k, r[k as keyof Row] ?? null])))
+      before.set(old, [...(before.get(old) ?? []), r.id])
+    }
     setBulkBusy(true)
     for (let i = 0; i < ids.length; i += 100) {
       const { error } = await supabase.from('assignments')
         .update(patch).in('id', ids.slice(i, i + 100))
-      if (error) { setBulkBusy(false); load(); return alert(`Stopped after ${i} of ${ids.length}: ${explain(error.message)}`) }
+      if (error) { setBulkBusy(false); load(); return toast.error(`Stopped after ${i} of ${ids.length}: ${explain(error.message)}`) }
     }
     setBulkBusy(false)
-    alert(`Updated ${ids.length} assignment(s).`)
+    toast.success(`Updated ${ids.length} assignment(s).`, { ms: 20_000, action: { label: 'Undo', run: async () => {
+      for (const [old, group] of before) {
+        for (let i = 0; i < group.length; i += 100) {
+          const { error } = await supabase.from('assignments').update(JSON.parse(old)).in('id', group.slice(i, i + 100))
+          if (error) { void load(); return toast.error(`Not everything was put back: ${explain(error.message)}`) }
+        }
+      }
+      toast.success('The old times and settings are back.')
+      void load()
+    } } })
     clearSelection()
     load()
   }
@@ -317,28 +376,27 @@ export default function Assignments() {
         setBulkBusy(false)
         load()
         const missing = /results_released/.test(error.message)
-        return alert(missing
+        return toast.error(missing
           ? 'The database does not have the results setting yet. Run supabase/migration_results_release.sql once (it only adds one column), then try again.'
           : `Stopped after ${i} of ${ids.length}: ${error.message}`)
       }
     }
     setBulkBusy(false)
-    alert(`${on ? 'Released' : 'Hid'} results for ${ids.length} assignment(s).`)
+    toast.success(`${on ? 'Released' : 'Hid'} results for ${ids.length} assignment(s).`)
     clearSelection()
     load()
   }
 
   return (
     <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-      <form onSubmit={create} className="card space-y-3 h-fit">
+      <form onSubmit={create} noValidate className="card space-y-3 h-fit">
         <h2 className="font-semibold">Assign a project</h2>
-        <div>
-          <label className="label">Project</label>
-          <select className="input" value={projectId} onChange={e => setProjectId(e.target.value)} required>
+        <Field label="Project" error={errors.project}>
+          <select className="input" value={projectId} onChange={e => setProjectId(e.target.value)}>
             <option value="">— pick —</option>
             {projects.map(p => <option key={p.id} value={p.id}>{p.title}</option>)}
           </select>
-        </div>
+        </Field>
         <div className="border border-vs-border rounded p-1 bg-vs-bg flex text-xs">
           {([
             ['emails', 'By email'],
@@ -355,12 +413,10 @@ export default function Assignments() {
         </div>
 
         {mode === 'emails' && (
-          <div>
-            <label className="label">Assignee emails</label>
+          <Field label="Assignee emails" error={errors.emails} hint="Separate with commas, spaces, or newlines.">
             <textarea className="input min-h-[100px]" value={emails} onChange={e => setEmails(e.target.value)}
               placeholder="one@example.com, two@example.com&#10;three@example.com" />
-            <div className="text-[11px] text-vs-mute mt-1">Separate with commas, spaces, or newlines.</div>
-          </div>
+          </Field>
         )}
 
         {mode === 'roster' && (
@@ -398,6 +454,7 @@ export default function Assignments() {
                   ? 'Pick at least one campus and one batch.'
                   : `${rosterPreview.length} student${rosterPreview.length === 1 ? '' : 's'} will receive this assignment.`}
             </div>
+            {errors.roster && <p role="alert" className="text-xs text-bad">{errors.roster}</p>}
           </div>
         )}
 
@@ -417,7 +474,8 @@ export default function Assignments() {
                 onClick={() => setStarts(toLocalInput(new Date().toISOString()))}
               >Set to now</button>
             </div>
-            <input className="input" type="datetime-local" value={starts} onChange={e => setStarts(e.target.value)} />
+            <input className="input" type="datetime-local" aria-label="Opens at" aria-invalid={errors.starts ? true : undefined} value={starts} onChange={e => setStarts(e.target.value)} />
+            {errors.starts && <p role="alert" className="text-xs text-bad mt-1">{errors.starts}</p>}
             <div className="text-[11px] text-vs-mute mt-1">{prettyLocal(starts) || '—'}</div>
           </div>
 
@@ -443,7 +501,8 @@ export default function Assignments() {
                 ))}
               </div>
             </div>
-            <input className="input" type="datetime-local" value={ends} onChange={e => setEnds(e.target.value)} />
+            <input className="input" type="datetime-local" aria-label="Closes at" aria-invalid={errors.ends ? true : undefined} value={ends} onChange={e => setEnds(e.target.value)} />
+            {errors.ends && <p role="alert" className="text-xs text-bad mt-1">{errors.ends}</p>}
             <div className="text-[11px] text-vs-mute mt-1">
               {prettyLocal(ends) || '—'}
               {starts && ends && new Date(ends) > new Date(starts) && (
@@ -482,19 +541,21 @@ export default function Assignments() {
         <div className="flex flex-wrap items-center gap-3">
           <h2 className="font-semibold">Assignments</h2>
           <input
-            className="input max-w-[220px] ml-auto"
+            className="input sm:max-w-[220px] sm:ml-auto"
+            type="search"
+            aria-label="Search assignments"
             placeholder="Search title or email…"
             value={query}
             onChange={e => setQuery(e.target.value)}
           />
-          <select className="input max-w-[280px]" value={filterProject} onChange={e => setFilterProject(e.target.value)}>
+          <select className="input sm:max-w-[280px]" aria-label="Filter by project" value={filterProject} onChange={e => setFilterProject(e.target.value)}>
             <option value="">All projects</option>
             {projects.map(p => <option key={p.id} value={p.id}>{p.title}</option>)}
           </select>
         </div>
 
         <div className="flex flex-wrap items-center gap-3 text-sm">
-          <select className="input max-w-[360px]" value="" onChange={e => selectWindow(e.target.value)}>
+          <select className="input sm:max-w-[360px]" aria-label="Select by time slot" value="" onChange={e => selectWindow(e.target.value)}>
             <option value="">Select by time slot…</option>
             {windows.map(([key, group]) => (
               <option key={key} value={key}>
@@ -549,8 +610,17 @@ export default function Assignments() {
           </div>
         )}
 
-        {shown.length === 0 && <div className="text-vs-mute text-sm">No assignments.</div>}
-        <div className="space-y-6">
+        {loadError && <LoadError what="assignments" message={loadError} onRetry={() => { setLoading(rows.length === 0); void load() }} />}
+        {loading ? <SkeletonList rows={5} /> : shown.length === 0 && !loadError && (rows.length > 0 ? (
+          <EmptyState title="No assignments match">
+            <button className="btn-ghost" onClick={() => { setQuery(''); setFilterProject('') }}>Clear search and filter</button>
+          </EmptyState>
+        ) : (
+          <EmptyState title="No assignments yet">
+            <p>Pick a project, the students and the times in the form, then press <b>Assign</b>.</p>
+          </EmptyState>
+        ))}
+        <div className="space-y-6 fade-in">
           {grouped.map(([cat, courses]) => (
             <div key={cat} className="space-y-3">
               <div className="flex items-center gap-2 text-sm font-semibold text-vs-text border-b border-vs-border pb-1">
@@ -565,8 +635,8 @@ export default function Assignments() {
                     <span className="opacity-60">·</span>
                     <span>{items.length}</span>
                   </div>
-                  {items.map(a => (
-                    <div key={a.id} className="card flex items-center justify-between gap-4">
+                  <VirtualList items={items} keyOf={a => a.id} estimate={79} render={a => (
+                    <div className="card flex items-center justify-between gap-3 sm:gap-4">
                       <input
                         type="checkbox"
                         className="shrink-0"
@@ -575,25 +645,25 @@ export default function Assignments() {
                         aria-label={`Select ${a.assignee_email || 'public'} · ${a.project.title}`}
                       />
                       <div className="min-w-0 flex-1">
-                        <div className="text-sm">
+                        <div className="text-sm break-words">
                           {a.is_public
-                            ? <span className="inline-block mr-2 px-1.5 py-0.5 rounded text-[10px] uppercase tracking-wide bg-emerald-900/40 border border-emerald-700 text-emerald-300">Public</span>
+                            ? <span className="inline-block mr-2 px-1.5 py-0.5 rounded text-[10px] uppercase tracking-wide bg-ok/15 border border-ok/50 text-ok">Public</span>
                             : <span className="font-mono">{a.assignee_email}</span>}
                           <span className="text-vs-mute">· {a.project.title}</span>
                           {a.seb_config_id && (
-                            <span className="ml-2 px-1.5 py-0.5 rounded text-[10px] uppercase tracking-wide bg-amber-900/40 text-amber-200"
+                            <span className="ml-2 px-1.5 py-0.5 rounded text-[10px] uppercase tracking-wide bg-warn/15 text-warn"
                               title={sebConfigs.find(c => c.id === a.seb_config_id)?.name}>SEB</span>
                           )}
                           {attendanceModeOf(a) === 'before' && (
-                            <span className="ml-2 px-1.5 py-0.5 rounded text-[10px] uppercase tracking-wide bg-sky-900/40 text-sky-200"
+                            <span className="ml-2 px-1.5 py-0.5 rounded text-[10px] uppercase tracking-wide bg-info/15 text-info"
                               title="Invigilator must mark the student Present before the exam opens">Allow</span>
                           )}
                           {attendanceModeOf(a) === 'during' && (
-                            <span className="ml-2 px-1.5 py-0.5 rounded text-[10px] uppercase tracking-wide bg-sky-900/40 text-sky-200"
+                            <span className="ml-2 px-1.5 py-0.5 rounded text-[10px] uppercase tracking-wide bg-info/15 text-info"
                               title="Attendance is taken during the exam; only students marked Present are counted">Attendance</span>
                           )}
                           {a.results_released && (
-                            <span className="ml-2 px-1.5 py-0.5 rounded text-[10px] uppercase tracking-wide bg-emerald-900/40 text-emerald-200"
+                            <span className="ml-2 px-1.5 py-0.5 rounded text-[10px] uppercase tracking-wide bg-ok/15 text-ok"
                               title="Students can see their marks for this assignment">Results out</span>
                           )}
                         </div>
@@ -602,9 +672,9 @@ export default function Assignments() {
                           <span className="ml-2 text-vs-text/70">({formatDuration(new Date(a.starts_at), new Date(a.ends_at))})</span>
                         </div>
                       </div>
-                      <button className="btn-ghost text-red-400" onClick={() => remove(a)}>Remove</button>
+                      <button className="btn-ghost text-bad" onClick={() => remove(a)}>Remove</button>
                     </div>
-                  ))}
+                  )} />
                 </div>
               ))}
             </div>

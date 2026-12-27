@@ -65,9 +65,9 @@ export default function ProblemsPanel({ files, onGo }: {
       >
         <span>{open ? '▾' : '▸'}</span>
         <span className="uppercase tracking-wide">Problems</span>
-        {errors > 0 && <span className="px-1.5 rounded bg-red-900/60 text-red-200">{errors} error{errors === 1 ? '' : 's'}</span>}
-        {warnings > 0 && <span className="px-1.5 rounded bg-amber-900/50 text-amber-200">{warnings} warning{warnings === 1 ? '' : 's'}</span>}
-        {problems.length === 0 && <span className="text-emerald-300/80">none</span>}
+        {errors > 0 && <span className="px-1.5 rounded bg-bad/15 text-bad">{errors} error{errors === 1 ? '' : 's'}</span>}
+        {warnings > 0 && <span className="px-1.5 rounded bg-warn/15 text-warn">{warnings} warning{warnings === 1 ? '' : 's'}</span>}
+        {problems.length === 0 && <span className="text-ok">none</span>}
       </button>
       {open && (
         <ul className="max-h-40 overflow-auto pb-1 font-mono">
@@ -80,7 +80,7 @@ export default function ProblemsPanel({ files, onGo }: {
                 onClick={() => onGo(p.file, p.line, p.column)}
                 className="w-full text-left px-3 py-0.5 hover:bg-vs-panel flex gap-2"
               >
-                <span className={p.error ? 'text-red-400' : 'text-amber-300'}>{p.error ? '✕' : '!'}</span>
+                <span className={p.error ? 'text-bad' : 'text-warn'}>{p.error ? '✕' : '!'}</span>
                 <span className="text-vs-text shrink-0">{p.file}:{p.line}:{p.column}</span>
                 <span className="text-vs-mute truncate">{p.message}</span>
               </button>

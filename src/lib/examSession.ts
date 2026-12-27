@@ -38,12 +38,51 @@ export function selectExamTokenFor(assignmentId: string): () => void {
   }
 }
 
-/** Used as the Supabase client's fetch: adds the exam-session header. */
-export const examFetch: typeof fetch = (input, init) => {
-  if (!token) return fetch(input, init)
+// Longest a request may take. Without a limit, a request lost on bad Wi-Fi can
+// hang for minutes, and autosave waits for the previous save to finish.
+function timeLimitMs(url: string): number {
+  if (url.includes('/functions/v1/')) return 150_000 // AI grading: two slow tries
+  if (url.includes('/storage/v1/')) return 180_000   // file uploads
+  return 30_000
+}
+
+// Reads that are on their way. A second identical one (two parts of a page
+// asking for the same thing, an impatient click) waits for the first answer.
+const reading = new Map<string, Promise<Response>>()
+
+/** Used as the Supabase client's fetch: adds the exam-session header and a time limit. */
+export const examFetch: typeof fetch = async (input, init) => {
+  const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+  const isRead = (init?.method ?? 'GET').toUpperCase() === 'GET'
+  if (!isRead) {
+    // A read that began before this change must not answer one that comes after it.
+    reading.clear()
+    try { return await send(url, input, init) } finally { reading.clear() }
+  }
+  if (init?.signal || typeof input !== 'string' || !url.includes('/rest/v1/')) return send(url, input, init)
+  const key = [url, token, ...new Headers(init?.headers)].join('\n')
+  let answer = reading.get(key)
+  if (!answer) {
+    answer = send(url, input, init)
+    reading.set(key, answer)
+    const done = () => { if (reading.get(key) === answer) reading.delete(key) }
+    answer.then(done, done)
+  }
+  return (await answer).clone()
+}
+
+const send = (url: string, input: Parameters<typeof fetch>[0], init?: RequestInit): Promise<Response> => {
+  const limit = new AbortController()
+  // "AbortError" tells supabase-js not to repeat it: four waits in a row would
+  // leave the student looking at "Loading…" for two minutes.
+  setTimeout(() => limit.abort(new DOMException('The request timed out', 'AbortError')), timeLimitMs(url))
+  const caller = init?.signal
+  if (caller?.aborted) limit.abort(caller.reason)
+  else caller?.addEventListener('abort', () => limit.abort(caller.reason), { once: true })
+
   const headers = new Headers(init?.headers)
-  headers.set('x-exam-session', token)
-  return fetch(input, { ...init, headers })
+  if (token) headers.set('x-exam-session', token)
+  return fetch(input, { ...init, headers, signal: limit.signal })
 }
 
 export function storedExamToken(assignmentId: string): string | null {

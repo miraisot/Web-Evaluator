@@ -2,7 +2,10 @@ import { lazy, Suspense } from 'react'
 import { Routes, Route, Navigate, useParams } from 'react-router-dom'
 import { AuthProvider, useAuth } from './lib/auth'
 import { supabaseConfigured } from './lib/supabase'
+import Toaster from './components/Toaster'
+import ScrollMemory from './components/ScrollMemory'
 import Login from './pages/Login'
+const TwoFactorPrompt = lazy(() => import('./components/TwoFactor').then(m => ({ default: m.TwoFactorPrompt })))
 const ResetPassword = lazy(() => import('./pages/ResetPassword'))
 const Home = lazy(() => import('./pages/Home'))
 const Solve = lazy(() => import('./pages/Solve'))
@@ -15,11 +18,17 @@ const Assignments = lazy(() => import('./pages/admin/Assignments'))
 const Submissions = lazy(() => import('./pages/admin/Submissions'))
 const SubmissionView = lazy(() => import('./pages/admin/SubmissionView'))
 const ExamSecurity = lazy(() => import('./pages/admin/ExamSecurity'))
+const System = lazy(() => import('./pages/admin/System'))
 
 function Protected({ children, admin }: { children: JSX.Element; admin?: boolean }) {
-  const { session, profile, loading } = useAuth()
-  if (loading) return <div className="p-8 text-vs-mute">Loading…</div>
+  const { session, profile, loading, unreachable, needsCode, refreshTwoFactor } = useAuth()
+  if (loading) {
+    return unreachable
+      ? <div className="p-8 text-warn" role="alert">Can't reach the server. Trying again every few seconds; check your connection.</div>
+      : <div className="p-8 text-vs-mute">Loading…</div>
+  }
   if (!session) return <Navigate to="/login" replace />
+  if (needsCode) return <TwoFactorPrompt onDone={refreshTwoFactor} />
   if (admin && profile?.role !== 'admin') return <Navigate to="/" replace />
   return children
 }
@@ -54,6 +63,7 @@ export default function App() {
   if (!supabaseConfigured) return <SetupScreen />
   return (
     <AuthProvider>
+      <ScrollMemory />
       <Suspense fallback={<div className="p-8 text-vs-mute">Loading…</div>}>
       <Routes>
         <Route path="/login" element={<Login />} />
@@ -70,10 +80,15 @@ export default function App() {
           <Route path="submissions" element={<Submissions />} />
           <Route path="submissions/:id" element={<SubmissionView />} />
           <Route path="exam-security" element={<ExamSecurity />} />
+          <Route path="system" element={<System />} />
         </Route>
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
       </Suspense>
+      <Toaster />
+      {import.meta.env.VITE_APP_ENV === 'staging' && (
+        <div className="fixed z-[90] top-0 left-1/2 -translate-x-1/2 rounded-b bg-warn px-3 py-0.5 text-xs font-bold text-black pointer-events-none">STAGING: practice data</div>
+      )}
     </AuthProvider>
   )
 }

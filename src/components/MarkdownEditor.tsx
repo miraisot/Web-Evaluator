@@ -115,7 +115,7 @@ export default function MarkdownEditor({ value, onChange, placeholder, minHeight
               key={t}
               type="button"
               onClick={() => setTab(t)}
-              className={`px-2 py-0.5 text-xs rounded ${tab === t ? 'bg-vs-accent text-white' : 'text-vs-mute hover:text-vs-text'}`}
+              className={`px-2 py-0.5 text-xs rounded ${tab === t ? 'bg-vs-fill text-white' : 'text-vs-mute hover:text-vs-text'}`}
             >{t[0].toUpperCase() + t.slice(1)}</button>
           ))}
         </div>

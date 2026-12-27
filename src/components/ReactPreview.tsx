@@ -145,7 +145,7 @@ export default function ReactPreview({
       <StartWhenMounted />
       <div ref={wrapperRef} className="w-full h-full flex flex-col bg-white">
         {blocked.length > 0 && (
-          <div className="shrink-0 px-3 py-1.5 text-xs bg-amber-100 text-amber-900 border-b border-amber-300">
+          <div className="shrink-0 px-3 py-1.5 text-xs bg-vs-panel text-warn border-b border-vs-border">
             Not on this exam's approved package list, so not installed: <b>{blocked.join(', ')}</b>.
             Ask your teacher if you need it.
           </div>
@@ -278,7 +278,7 @@ function ConsolePanel({ containerRef }: { containerRef: RefObject<HTMLDivElement
           <span>{open ? '▾' : '▸'}</span>
           <span className="uppercase tracking-wide">Console</span>
           {counts.errors > 0 ? (
-            <span className="px-1.5 rounded bg-red-900/60 text-red-200">
+            <span className="px-1.5 rounded bg-bad/15 text-bad">
               {counts.errors} error{counts.errors === 1 ? '' : 's'}
             </span>
           ) : counts.total > 0 ? (

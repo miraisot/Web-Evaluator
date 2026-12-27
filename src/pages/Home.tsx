@@ -2,8 +2,12 @@ import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
 import { fetchAll } from '../lib/fetchAll'
+import SkipLink from '../components/SkipLink'
+import { withRetry } from '../lib/retry'
+import { usePageState } from '../lib/pageState'
 import { useAuth } from '../lib/auth'
 import BrandLogo from '../components/BrandLogo'
+import { EmptyState, LoadError, SkeletonList } from '../components/ListStates'
 import AttendanceBadge from '../components/AttendanceBadge'
 import { myAttendance } from '../lib/examGate'
 import type { Assignment, MyAttendance, Project } from '../lib/types'
@@ -16,15 +20,21 @@ type Filter = 'all' | 'new' | 'submitted'
 
 export default function Home() {
   const { profile, signOut } = useAuth()
-  const [rows, setRows] = useState<Row[]>([])
-  const [submittedAt, setSubmittedAt] = useState<Record<string, string>>({})
-  const [loading, setLoading] = useState(true)
-  const [filter, setFilter] = useState<Filter>('new')
-  const [attendance, setAttendance] = useState<Map<string, MyAttendance>>(new Map())
+  const [rows, setRows] = usePageState<Row[]>('home.rows', [])
+  const [submittedAt, setSubmittedAt] = usePageState<Record<string, string>>('home.submitted', {})
+  const [loading, setLoading] = useState(rows.length === 0)
+  // A failed load says so: "No new assignments" would send a student away from
+  // an exam that is running.
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [reloadKey, setReloadKey] = useState(0)
+  const [filter, setFilter] = usePageState<Filter>('home.filter', 'new')
+  const [attendance, setAttendance] = usePageState<Map<string, MyAttendance>>('home.attendance', new Map())
 
   useEffect(() => {
     if (!profile) return
     let cancelled = false
+    setLoading(rows.length === 0)
+    setLoadError(null)
     ;(async () => {
       // This page only needs the signed-in person's own rows. Students already
       // get only those (row-level security), but an admin can read EVERY
@@ -37,22 +47,26 @@ export default function Home() {
       const nowIso = new Date().toISOString()
       const select = '*, project:projects(title, description, project_type)'
 
-      const s = await fetchAll((from, to) => supabase
+      const mySubmissions = fetchAll((from, to) => supabase
         .from('submissions')
         .select('id, assignment_id, submitted_at')
         .eq('student_id', profile.id)
         .order('id', { ascending: true })
-        .range(from, to)).catch(() => [])
+        .range(from, to))
 
       // Windows that have not closed yet (open now or upcoming).
-      const open = await fetchAll((from, to) => {
+      const stillOpen = fetchAll((from, to) => {
         const base = supabase.from('assignments').select(select).gte('ends_at', nowIso)
         const scoped = isAdmin ? base.or(`is_public.eq.true,assignee_email.ilike."${mine}"`) : base
         return scoped
           .order('starts_at', { ascending: true })
           .order('id', { ascending: true })
           .range(from, to)
-      }).catch(() => [])
+      })
+
+      // Asked for together, not one after the other. Attendance is for exams
+      // that take it during the exam (empty before that migration).
+      const [s, open, att] = await Promise.all([mySubmissions, stillOpen, myAttendance()])
 
       // Closed windows stay visible only if this person submitted them.
       const haveIds = new Set((open as unknown as Row[]).map(r => r.id))
@@ -61,7 +75,7 @@ export default function Home() {
         .filter((id, i, all) => !haveIds.has(id) && all.indexOf(id) === i)
       const closed: Row[] = []
       for (let i = 0; i < missing.length; i += 100) {
-        const { data } = await supabase.from('assignments').select(select).in('id', missing.slice(i, i + 100))
+        const data = await withRetry(() => supabase.from('assignments').select(select).in('id', missing.slice(i, i + 100)))
         closed.push(...((data as unknown as Row[]) || []))
       }
       if (cancelled) return
@@ -69,17 +83,20 @@ export default function Home() {
       const a = [...(open as unknown as Row[]), ...closed].sort((x, y) =>
         x.starts_at < y.starts_at ? -1 : x.starts_at > y.starts_at ? 1 : x.id < y.id ? -1 : 1)
       setRows(a)
-      // Attendance for exams that take it during the exam (empty before the migration).
-      setAttendance(await myAttendance())
+      setAttendance(att)
       const map: Record<string, string> = {}
       for (const row of (s as { assignment_id: string; submitted_at: string }[] | null) || []) {
         map[row.assignment_id] = row.submitted_at
       }
       setSubmittedAt(map)
       setLoading(false)
-    })()
+    })().catch(e => {
+      if (cancelled) return
+      setLoadError((e as Error).message)
+      setLoading(false)
+    })
     return () => { cancelled = true }
-  }, [profile?.id])
+  }, [profile?.id, reloadKey])
 
   const now = Date.now()
 
@@ -118,7 +135,8 @@ export default function Home() {
 
   return (
     <div className="min-h-screen">
-      <header className="brand-header px-4 py-3 flex items-center justify-between">
+      <SkipLink />
+      <header className="brand-header px-4 py-3 flex flex-wrap items-center justify-between gap-2">
         <BrandLogo />
         <div className="flex items-center gap-3 text-sm">
           <span className="hidden md:inline text-vs-mute">{profile?.email}</span>
@@ -127,7 +145,7 @@ export default function Home() {
         </div>
       </header>
 
-      <main className="max-w-3xl mx-auto p-6">
+      <main id="main" tabIndex={-1} className="max-w-3xl mx-auto p-4 sm:p-6">
         <div className="flex items-center justify-between mb-4 gap-3 flex-wrap">
           <h2 className="text-lg">Your assignments</h2>
           <div className="inline-flex rounded border border-vs-border overflow-hidden text-xs">
@@ -144,15 +162,25 @@ export default function Home() {
             ))}
           </div>
         </div>
-        {loading ? <div className="text-vs-mute">Loading…</div> :
+        {loading ? <SkeletonList /> :
+          loadError ? <LoadError what="your assignments" message={loadError} onRetry={() => setReloadKey(k => k + 1)} /> :
           filteredRows.length === 0 ? (
-            <div className="text-vs-mute">
-              {filter === 'new' ? 'No new assignments right now.'
-                : filter === 'submitted' ? 'Nothing submitted yet.'
-                : 'Nothing assigned yet.'}
-            </div>
+            filter === 'submitted' ? (
+              <EmptyState title="Nothing submitted yet">
+                <p>Work you submit is listed here, with your marks once they are released.</p>
+                {counts.new > 0 && <button className="btn" onClick={() => setFilter('new')}>See new assignments</button>}
+              </EmptyState>
+            ) : (
+              <EmptyState title={filter === 'new' ? 'No new assignments right now' : 'Nothing assigned yet'}>
+                <p>Assignments are sent to <b className="text-vs-text break-all">{profile?.email}</b>. If your teacher gave you one, check that this is the email they used.</p>
+                <div className="flex justify-center gap-2">
+                  <button className="btn-ghost" onClick={() => setReloadKey(k => k + 1)}>Check again</button>
+                  {filter === 'new' && counts.all > 0 && <button className="btn-ghost" onClick={() => setFilter('all')}>Show all ({counts.all})</button>}
+                </div>
+              </EmptyState>
+            )
           ) :
-          <ul className="space-y-3">
+          <ul className="space-y-3 fade-in">
             {filteredRows.map(r => {
               const start = new Date(r.starts_at).getTime()
               const end = new Date(r.ends_at).getTime()
@@ -163,23 +191,23 @@ export default function Home() {
                 <li key={r.id} className="card">
                   <div className="flex items-start justify-between gap-4">
                     <div>
-                      <div className="font-medium flex items-center gap-2">
+                      <div className="font-medium flex flex-wrap items-center gap-2">
                         {r.project?.title ?? <span className="text-vs-mute">
                           {upcoming ? 'Exam — details shown when it opens' : 'Exam — open it to see the problem'}
                         </span>}
                         {r.seb_config_id && (
-                          <span className="text-[10px] px-1.5 py-0.5 rounded uppercase tracking-wide bg-amber-900/40 text-amber-200"
+                          <span className="text-[10px] px-1.5 py-0.5 rounded uppercase tracking-wide bg-warn/15 text-warn"
                             title="Open this exam with the .seb file from your invigilator">Safe Exam Browser</span>
                         )}
                         {r.project?.project_type === 'quiz' && (
-                          <span className="text-[10px] px-1.5 py-0.5 rounded uppercase tracking-wide bg-violet-900/40 text-violet-200">Quiz</span>
+                          <span className="text-[10px] px-1.5 py-0.5 rounded uppercase tracking-wide bg-quiz/15 text-quiz">Quiz</span>
                         )}
                       </div>
                       <div className="text-xs text-vs-mute mt-1">
                         {new Date(r.starts_at).toLocaleString()} → {new Date(r.ends_at).toLocaleString()}
                       </div>
                       {submitted && (
-                        <div className="text-xs text-emerald-400 mt-1">
+                        <div className="text-xs text-ok mt-1">
                           ✓ Submitted on {new Date(submitted).toLocaleString()}
                         </div>
                       )}
@@ -191,12 +219,12 @@ export default function Home() {
                       {submitted && r.results_released === true
                         ? <Link className="btn" to={`/results/${r.id}`}>View result</Link>
                         : submitted
-                        ? <span className="inline-block px-3 py-1.5 rounded border border-emerald-700 bg-emerald-900/30 text-emerald-300 text-sm">Submitted</span>
+                        ? <span className="inline-block px-3 py-1.5 rounded border border-ok/50 bg-ok/10 text-ok text-sm">Submitted</span>
                         : open
                           ? <Link className="btn" to={`/solve/${r.id}`}>Open</Link>
                           : upcoming
                             ? <span className="text-xs text-vs-mute">Not yet open</span>
-                            : <span className="text-xs text-red-400">Closed</span>}
+                            : <span className="text-xs text-bad">Closed</span>}
                     </div>
                   </div>
                 </li>

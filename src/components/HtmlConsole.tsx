@@ -94,10 +94,10 @@ const PREVIEW_MIN_H = 120
 
 const LEVEL_STYLE: Record<ConsoleLevel, string> = {
   log: 'text-vs-text',
-  info: 'text-sky-300',
+  info: 'text-info',
   debug: 'text-vs-mute',
-  warn: 'text-amber-200 bg-amber-900/20',
-  error: 'text-red-300 bg-red-900/25',
+  warn: 'text-warn bg-warn/10',
+  error: 'text-bad bg-bad/10',
 }
 
 /**
@@ -189,7 +189,7 @@ export default function HtmlConsole({
           <span>{open ? '▾' : '▸'}</span>
           <span className="uppercase tracking-wide">Console</span>
           {errors > 0 ? (
-            <span className="px-1.5 rounded bg-red-900/60 text-red-200">
+            <span className="px-1.5 rounded bg-bad/15 text-bad">
               {errors} error{errors === 1 ? '' : 's'}
             </span>
           ) : total > 0 ? (

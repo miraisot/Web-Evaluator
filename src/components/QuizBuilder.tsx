@@ -1,3 +1,5 @@
+import { useRef } from 'react'
+import { toast } from '../lib/toast'
 import type { Quiz, QuizKey, QuizQuestion } from '../lib/types'
 import {
   CODE_LANGUAGES, isCodeQuestion, newId, newQuestion, newQuestionOfKind, questionKind, quizMaxPoints,
@@ -15,6 +17,10 @@ interface Props {
 // owns the state and saves it (questions -> projects.quiz, key -> quiz_answer_keys).
 export default function QuizBuilder({ quiz, answerKey, onChange }: Props) {
   const qs = quiz.questions
+  // Undo works on the quiz as it is when the button is pressed, so edits made
+  // after the delete are kept.
+  const latest = useRef({ quiz, answerKey, onChange })
+  latest.current = { quiz, answerKey, onChange }
 
   function setQuestions(next: QuizQuestion[], key: QuizKey = answerKey) {
     onChange({ ...quiz, questions: next }, key)
@@ -26,10 +32,17 @@ export default function QuizBuilder({ quiz, answerKey, onChange }: Props) {
     setQuestions([...qs, newQuestionOfKind(kind)])
   }
   function remove(id: string) {
-    if (!confirm('Delete this question?')) return
+    const at = qs.findIndex(q => q.id === id)
+    const question = qs[at], itsKey = answerKey[id]
     const key = { ...answerKey }
     delete key[id]
     setQuestions(qs.filter(q => q.id !== id), key)
+    toast.info(`Question ${at + 1} deleted`, { action: { label: 'Undo', run: () => {
+      const now = latest.current
+      const next = [...now.quiz.questions]
+      next.splice(at, 0, question)
+      now.onChange({ ...now.quiz, questions: next }, itsKey ? { ...now.answerKey, [id]: itsKey } : now.answerKey)
+    } } })
   }
   function duplicate(q: QuizQuestion) {
     const idMap = new Map(q.options.map(o => [o.id, newId('o')]))
@@ -158,7 +171,7 @@ export default function QuizBuilder({ quiz, answerKey, onChange }: Props) {
                     type="number"
                     min={0}
                     step={0.25}
-                    className={`input !w-20 text-xs ${Number(q.negative) > 0 ? '!border-red-700' : ''}`}
+                    className={`input !w-20 text-xs ${Number(q.negative) > 0 ? '!border-bad/50' : ''}`}
                     value={q.negative ?? 0}
                     onChange={e => patch(q.id, { negative: Math.max(0, Number(e.target.value) || 0) })}
                   />
@@ -168,7 +181,7 @@ export default function QuizBuilder({ quiz, answerKey, onChange }: Props) {
                 <button type="button" className="btn-ghost !px-2 !py-1" onClick={() => move(q.id, -1)} disabled={i === 0} title="Move up">↑</button>
                 <button type="button" className="btn-ghost !px-2 !py-1" onClick={() => move(q.id, 1)} disabled={i === qs.length - 1} title="Move down">↓</button>
                 <button type="button" className="btn-ghost !px-2 !py-1" onClick={() => duplicate(q)} title="Duplicate">⧉</button>
-                <button type="button" className="btn-ghost !px-2 !py-1 text-red-400" onClick={() => remove(q.id)} title="Delete">✕</button>
+                <button type="button" className="btn-ghost !px-2 !py-1 text-bad" onClick={() => remove(q.id)} title="Delete">✕</button>
               </div>
             </div>
 
@@ -214,18 +227,18 @@ export default function QuizBuilder({ quiz, answerKey, onChange }: Props) {
                       checked={correct.includes(o.id)}
                       onChange={() => toggleCorrect(q, o.id)}
                       title="Correct answer"
-                      className="accent-emerald-500"
+                      className="accent-ok"
                     />
                     <span className="text-xs text-vs-mute w-4">{String.fromCharCode(65 + oi)}</span>
                     <input
-                      className={`input text-sm ${correct.includes(o.id) ? '!border-emerald-600' : ''}`}
+                      className={`input text-sm ${correct.includes(o.id) ? '!border-ok/50' : ''}`}
                       value={o.text}
                       onChange={e => setOptionText(q, o.id, e.target.value)}
                       placeholder={`Option ${String.fromCharCode(65 + oi)}`}
                     />
                     <button
                       type="button"
-                      className="text-xs text-vs-mute hover:text-red-400 px-1"
+                      className="text-xs text-vs-mute hover:text-bad px-1"
                       onClick={() => removeOption(q, o.id)}
                       disabled={q.options.length <= 2}
                       title={q.options.length <= 2 ? 'At least 2 options' : 'Remove option'}

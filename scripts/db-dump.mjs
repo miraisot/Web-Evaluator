@@ -5,6 +5,9 @@
 //   data.sql      every row of the public tables plus auth users/identities,
 //                 as upserts in foreign-key order. Running it puts those rows
 //                 back to their dumped values; rows created later are kept.
+//                 Triggers are off while it runs, so restoring a submission
+//                 does not grade it or record its history a second time.
+//                 tests/backup.test.ts restores one into an empty database.
 //   security.sql  the live RLS settings, policies, functions and triggers, to
 //                 compare with supabase/schema.sql (db:apply would overwrite
 //                 any policy edited by hand in the dashboard) or restore them.
@@ -40,12 +43,14 @@ export async function dumpDatabase(db, { label }) {
       '-- this file. Rows are upserted by primary key.',
       '',
       'begin;',
+      'set local session_replication_role = replica;',
     ]
     const counts = []
     for (const t of tables) {
       const n = await dumpTable(db, t, data)
       counts.push({ table: `${t.schema}.${t.name}`, rows: n })
     }
+    data.push('', '-- Continue numbering after the restored rows', ...await identityResets(db, tables))
     data.push('', 'commit;', '')
 
     const security = await dumpSecurity(db, tables, label)
@@ -88,6 +93,22 @@ async function listTablesInDependencyOrder(db) {
     if (!ready.length) break
   }
   return ordered
+}
+
+// Rows are restored with their old ids, which does not move the counters that
+// hand out new ones: without this the next insert would reuse an id and fail.
+async function identityResets(db, tables) {
+  const { rows } = await db.query(
+    `select a.attrelid::int8::text as oid, a.attname as name
+       from pg_catalog.pg_attribute a
+      where a.attidentity <> '' and a.attrelid::int8::text = any($1::text[])`,
+    [tables.map(t => t.oid)],
+  )
+  return rows.map(c => {
+    const t = tables.find(x => x.oid === c.oid)
+    const table = `${ident(t.schema)}.${ident(t.name)}`
+    return `select pg_catalog.setval(pg_catalog.pg_get_serial_sequence('${table}', '${c.name}'), coalesce(max(${ident(c.name)}), 0) + 1, false) from ${table};`
+  })
 }
 
 async function dumpTable(db, t, out) {

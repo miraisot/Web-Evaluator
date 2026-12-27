@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react'
 import { repeatEvery } from '../lib/timers'
+import { toast } from '../lib/toast'
+import { LoadError } from './ListStates'
 import { supabase } from '../lib/supabase'
 import { assessRisk, RISK_BADGE, type CodeGrowth, type IntegritySummary, type SnapshotStats } from '../lib/integrity'
 import CameraEvidence from './CameraEvidence'
@@ -124,7 +126,7 @@ function EventDetail({ e }: { e: ExamEventRow }) {
   )
 }
 
-const toneClass = { bad: 'text-red-400', warn: 'text-amber-300', ok: 'text-emerald-400' }
+const toneClass = { bad: 'text-bad', warn: 'text-warn', ok: 'text-ok' }
 
 export function eventLabel(kind: string) {
   return EVENT_LABELS[kind] || { label: kind, tone: 'warn' as const }
@@ -140,6 +142,7 @@ export default function ExamActivity({ assignmentId, studentId }: { assignmentId
   const [onlyFlags, setOnlyFlags] = useState(!scoped)
   const [query, setQuery] = useState('')
   const [loading, setLoading] = useState(true)
+  const [failed, setFailed] = useState<string | null>(null)
   const [summary, setSummary] = useState<IntegritySummary | null>(null)
   const [stillStats, setStillStats] = useState<SnapshotStats | null>(null)
   const [growth, setGrowth] = useState<CodeGrowth | null>(null)
@@ -162,13 +165,17 @@ export default function ExamActivity({ assignmentId, studentId }: { assignmentId
           supabase.from('submission_code_growth').select('*').eq('assignment_id', assignmentId!).eq('student_id', studentId!).maybeSingle(),
         ])
       : Promise.resolve([{ data: null }, { data: null }])
-    const [{ data: e }, { data: s }, { data: su }, [{ data: ps }, { data: gr }]] = await Promise.all([ev, se, sum, extra])
+    const [{ data: e, error: eErr }, { data: s, error: sErr }, { data: su }, [{ data: ps }, { data: gr }]] = await Promise.all([ev, se, sum, extra])
+    setLoading(false)
+    // What is on screen stays; "no events" would read as "nothing happened".
+    const problem = eErr ?? sErr
+    setFailed(problem?.message ?? null)
+    if (problem) return false
     setSummary((su as IntegritySummary | null) ?? null)
     setStillStats((ps as SnapshotStats | null) ?? null)
     setGrowth((gr as CodeGrowth | null) ?? null)
     setEvents((e as unknown as ExamEventRow[]) || [])
     setSessions((s as unknown as SessionRow[]) || [])
-    setLoading(false)
   }
   useEffect(() => {
     void load()
@@ -183,7 +190,7 @@ export default function ExamActivity({ assignmentId, studentId }: { assignmentId
     const { error } = await supabase.from('exam_sessions')
       .update({ status: 'revoked', ended_at: new Date().toISOString(), end_reason: 'released_by_admin' })
       .eq('id', s.id)
-    if (error) return alert(error.message)
+    if (error) return toast.error(error.message)
     void load()
   }
 
@@ -197,6 +204,7 @@ export default function ExamActivity({ assignmentId, studentId }: { assignmentId
 
   return (
     <div className="space-y-4">
+      {failed && <LoadError what="the exam activity" message={failed} onRetry={() => void load()} />}
       {scoped && (
         <div className="space-y-2">
           <div className="flex items-center gap-2">
@@ -234,7 +242,7 @@ export default function ExamActivity({ assignmentId, studentId }: { assignmentId
                       <tr key={s.id} className="border-t border-vs-border">
                         <td className="py-1 pr-3 font-mono">{s.student?.email}</td>
                         {!scoped && <td className="pr-3">{s.assignment?.project?.title}</td>}
-                        <td className={`pr-3 ${s.status === 'active' ? (stale ? 'text-amber-300' : 'text-emerald-400') : 'text-vs-mute'}`}>
+                        <td className={`pr-3 ${s.status === 'active' ? (stale ? 'text-warn' : 'text-ok') : 'text-vs-mute'}`}>
                           {s.status === 'active' ? (stale ? 'active (not responding)' : 'active') : `${s.status}${s.end_reason ? ` · ${s.end_reason}` : ''}`}
                         </td>
                         <td className="pr-3">{new Date(s.started_at).toLocaleTimeString()}</td>

@@ -1,9 +1,12 @@
 import { useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
+import SkipLink from '../components/SkipLink'
+import { BACK } from '../components/ScrollMemory'
 import { useAuth } from '../lib/auth'
 import BrandLogo from '../components/BrandLogo'
 import Markdown from '../components/Markdown'
+import { LoadError, SkeletonList } from '../components/ListStates'
 import { decodeChoice, isCodeQuestion, normalizeQuiz, questionKind, QUESTION_KIND_LABEL } from '../lib/quiz'
 import type { Assignment, Evaluation, FileMap, Project } from '../lib/types'
 import { attendanceModeOf, juEndSemRubric } from '../lib/types'
@@ -38,16 +41,18 @@ export default function Results() {
   const { assignmentId } = useParams()
   const { profile } = useAuth()
   const [state, setState] = useState<State>({ kind: 'loading' })
+  const [reloadKey, setReloadKey] = useState(0)
 
   useEffect(() => {
     if (!assignmentId || !profile) return
     let alive = true
+    setState({ kind: 'loading' })
     ;(async () => {
-      const { data: a, error: aErr } = await supabase
-        .from('assignments')
-        .select('*, project:projects(title, project_type, quiz)')
-        .eq('id', assignmentId)
-        .maybeSingle()
+      // Both at once. Only this student's own submission (admins can read everyone's).
+      const [{ data: a, error: aErr }, { data: s, error: sErr }] = await Promise.all([
+        supabase.from('assignments').select('*, project:projects(title, project_type, quiz)').eq('id', assignmentId).maybeSingle(),
+        supabase.from('submissions').select('id, files, submitted_at').eq('assignment_id', assignmentId).eq('student_id', profile.id).maybeSingle(),
+      ])
       if (!alive) return
       if (aErr) return setState({ kind: 'error', message: aErr.message })
       if (!a) return setState({ kind: 'error', message: 'Assignment not found.' })
@@ -56,14 +61,6 @@ export default function Results() {
       // Missing column (migration not run yet) counts as not released.
       if (row.results_released !== true) return setState({ kind: 'not_released', title })
 
-      // Only this student's own submission (admins can read everyone's).
-      const { data: s, error: sErr } = await supabase
-        .from('submissions')
-        .select('id, files, submitted_at')
-        .eq('assignment_id', row.id)
-        .eq('student_id', profile.id)
-        .maybeSingle()
-      if (!alive) return
       if (sErr) return setState({ kind: 'error', message: sErr.message })
       if (!s) return setState({ kind: 'not_submitted', title })
       const sub = s as { id: string; files: FileMap; submitted_at: string }
@@ -85,19 +82,21 @@ export default function Results() {
       if (eErr) return setState({ kind: 'error', message: eErr.message })
       if (!e) return setState({ kind: 'not_graded', title, submittedAt: sub.submitted_at })
       setState({ kind: 'ok', row, submittedAt: sub.submitted_at, files: sub.files || {}, ev: e as Evaluation })
-    })()
+    })().catch(e => { if (alive) setState({ kind: 'error', message: (e as Error).message }) })
     return () => { alive = false }
-  }, [assignmentId, profile])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [assignmentId, profile?.id, reloadKey])
 
   return (
     <div className="min-h-screen">
-      <header className="brand-header px-4 py-3 flex items-center justify-between">
+      <SkipLink />
+      <header className="brand-header px-4 py-3 flex flex-wrap items-center justify-between gap-2">
         <BrandLogo />
-        <Link className="btn-ghost" to="/">← Back to assignments</Link>
+        <Link className="btn-ghost" to="/" state={BACK}>← Back to assignments</Link>
       </header>
-      <main className="max-w-3xl mx-auto p-6 space-y-4">
-        {state.kind === 'loading' && <div className="text-vs-mute">Loading…</div>}
-        {state.kind === 'error' && <div className="card text-red-300 text-sm">Could not load your result: {state.message}</div>}
+      <main id="main" tabIndex={-1} className="max-w-3xl mx-auto p-4 sm:p-6 space-y-4">
+        {state.kind === 'loading' && <SkeletonList rows={3} />}
+        {state.kind === 'error' && <LoadError what="your result" message={state.message} onRetry={() => setReloadKey(k => k + 1)} />}
         {state.kind === 'not_released' && (
           <Notice title={state.title} text="Results for this assignment have not been released yet. Your teacher will release them after checking." />
         )}
@@ -147,7 +146,7 @@ function ResultView({ row, submittedAt, files, ev }: { row: Row; submittedAt: st
           {pct != null && <div className="text-sm text-vs-mute">{pct}%</div>}
         </div>
         {(ev.pending_manual ?? 0) > 0 && (
-          <div className="text-xs text-amber-300">
+          <div className="text-xs text-warn">
             {ev.pending_manual} answer{ev.pending_manual === 1 ? ' is' : 's are'} still being graded, so this total may change.
           </div>
         )}
@@ -171,8 +170,8 @@ function ResultView({ row, submittedAt, files, ev }: { row: Row; submittedAt: st
               <span>{QUESTION_KIND_LABEL[questionKind(q)]}</span>
               <span className="ml-auto text-sm">
                 {got == null
-                  ? <span className="text-amber-300">Not graded yet</span>
-                  : <span className={got >= (Number(q.points) || 0) && got > 0 ? 'text-emerald-300' : got < 0 ? 'text-red-300' : 'text-vs-text'}>
+                  ? <span className="text-warn">Not graded yet</span>
+                  : <span className={got >= (Number(q.points) || 0) && got > 0 ? 'text-ok' : got < 0 ? 'text-bad' : 'text-vs-text'}>
                       {fmt(got)} / {fmt(Number(q.points) || 0)}
                     </span>}
               </span>

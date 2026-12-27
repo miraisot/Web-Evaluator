@@ -167,7 +167,7 @@ export default function ExamStartCheck({ assignmentId, studentId, title, proctor
             {camError
               ? (
                 <div className="space-y-2">
-                  <p className="text-sm text-red-300">{camError}</p>
+                  <p className="text-sm text-bad">{camError}</p>
                   <button className="btn" onClick={() => setAttempt(a => a + 1)}>Try again</button>
                 </div>
               )

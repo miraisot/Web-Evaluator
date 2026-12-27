@@ -1,6 +1,11 @@
 import { FormEvent, useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
+import { usePageState } from '../../lib/pageState'
+import { toast } from '../../lib/toast'
 import { supabase } from '../../lib/supabase'
+import { withRetry } from '../../lib/retry'
+import { EmptyState, LoadError, SkeletonList } from '../../components/ListStates'
+import { deleteWithUndo, notDeleted } from '../../lib/undo'
 import MarkdownEditor from '../../components/MarkdownEditor'
 import type { Project, ProjectType, Category, Course } from '../../lib/types'
 import { CATEGORIES, categoryFor, COURSES, courseFor, projectTypeLabel, projectTypePill } from '../../lib/types'
@@ -34,9 +39,14 @@ function loadDraft(): Draft {
   }
 }
 
+// Only what the list shows: starter files and quizzes make the rows many times bigger.
+type Row = Pick<Project, 'id' | 'title' | 'description' | 'project_type' | 'category'>
+
 export default function Projects() {
   const nav = useNavigate()
-  const [rows, setRows] = useState<Project[]>([])
+  const [rows, setRows] = usePageState<Row[]>('projects.rows', [])
+  const [loading, setLoading] = useState(rows.length === 0)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const initial = loadDraft()
   const [title, setTitle] = useState(initial.title)
   const [desc, setDesc] = useState(initial.desc)
@@ -75,8 +85,13 @@ export default function Projects() {
   }
 
   async function load() {
-    const { data } = await supabase.from('projects').select('*').order('created_at', { ascending: false })
-    setRows((data as Project[]) || [])
+    try {
+      const data = await withRetry(() => supabase.from('projects')
+        .select('id, title, description, project_type, category').order('created_at', { ascending: false }))
+      setRows(notDeleted((data as Row[]) || []))
+      setLoadError(null)
+    } catch (e) { setLoadError((e as Error).message) } // the rows on screen stay
+    finally { setLoading(false) }
   }
   useEffect(() => { load() }, [])
 
@@ -103,11 +118,12 @@ export default function Projects() {
     // HTML starters come from the DB default.
     const { data: created, error } = await supabase.from('projects').insert(payload).select('id').single()
     setBusy(false)
-    if (error) return alert(error.message)
+    if (error) return toast.error(error.message)
     const wasQuiz = type === 'quiz'
     setTitle(''); setDesc(''); setType('html'); setTemplateId(''); setCategory('Assignments')
     try { sessionStorage.removeItem(DRAFT_KEY) } catch { /* ignore */ }
     // A new quiz is empty: go straight to the question builder.
+    toast.success('Project created.')
     if (wasQuiz && created) { nav(`/admin/projects/${(created as { id: string }).id}`); return }
     load()
   }
@@ -128,7 +144,7 @@ export default function Projects() {
       else ok++
     }
     setBulkBusy(false)
-    alert(`Imported ${ok} / ${WEB301_TEMPLATES.length}` + (failed ? ` — ${failed} failed (see console)` : ''))
+    ;(failed ? toast.error : toast.success)(`Imported ${ok} / ${WEB301_TEMPLATES.length}` + (failed ? ` — ${failed} failed (see console)` : ''))
     load()
   }
 
@@ -148,7 +164,7 @@ export default function Projects() {
       else ok++
     }
     setBulkBusy(false)
-    alert(`Imported ${ok} / ${WEB301_PRACTICE.length}` + (failed ? ` — ${failed} failed (see console)` : ''))
+    ;(failed ? toast.error : toast.success)(`Imported ${ok} / ${WEB301_PRACTICE.length}` + (failed ? ` — ${failed} failed (see console)` : ''))
     load()
   }
 
@@ -168,26 +184,32 @@ export default function Projects() {
       else ok++
     }
     setBulkBusy(false)
-    alert(`Imported ${ok} / ${JU_TEMPLATES.length}` + (failed ? ` — ${failed} failed (see console)` : ''))
+    ;(failed ? toast.error : toast.success)(`Imported ${ok} / ${JU_TEMPLATES.length}` + (failed ? ` — ${failed} failed (see console)` : ''))
     load()
   }
 
-  async function remove(id: string) {
-    if (!confirm('Delete project and its assets/assignments?')) return
-    const { error } = await supabase.from('projects').delete().eq('id', id)
-    if (error) return alert(error.message)
-    load()
+  function remove(id: string) {
+    const at = rows.findIndex(r => r.id === id)
+    const row = rows[at]
+    if (!row || !confirm(`Delete "${row.title}"? This also deletes its files, assignments, and every student's work and marks for it.`)) return
+    deleteWithUndo({
+      id, text: `"${row.title}" deleted`,
+      hide: () => setRows(rs => rs.filter(r => r.id !== id)),
+      restore: () => setRows(rs => (rs.some(r => r.id === id) ? rs : [...rs.slice(0, at), row, ...rs.slice(at)])),
+      run: async () => (await supabase.from('projects').delete().eq('id', id)).error?.message ?? null,
+    })
   }
 
   async function updateCategory(id: string, next: Category) {
-    const prev = rows
-    setRows(rs => rs.map(r => r.id === id ? { ...r, category: next } : r))
+    const before = rows.find(r => r.id === id)?.category as Row['category']
+    const show = (category: Row['category']) => setRows(rs => rs.map(r => r.id === id ? { ...r, category } : r))
+    show(next)
     const { error } = await supabase.from('projects').update({ category: next }).eq('id', id)
-    if (error) { setRows(prev); alert(error.message) }
+    if (error) { show(before); toast.error(error.message) }
   }
 
   const grouped = useMemo(() => {
-    const byCat = new Map<Category, Map<Course, Project[]>>()
+    const byCat = new Map<Category, Map<Course, Row[]>>()
     for (const p of rows) {
       const cat = categoryFor(p)
       const course = courseFor(p.project_type)
@@ -312,7 +334,12 @@ export default function Projects() {
 
       <div className="md:col-span-2 space-y-6">
         <h2 className="font-semibold">Projects</h2>
-        {rows.length === 0 && <div className="text-vs-mute text-sm">No projects yet.</div>}
+        {loadError && <LoadError what="projects" message={loadError} onRetry={() => { setLoading(rows.length === 0); void load() }} />}
+        {loading ? <SkeletonList rows={5} /> : rows.length === 0 && !loadError && (
+          <EmptyState title="No projects yet">
+            <p>Fill in the form to create one, or start from an exam template.</p>
+          </EmptyState>
+        )}
         {grouped.map(([cat, courses]) => (
           <div key={cat} className="space-y-3">
             <div className="flex items-center gap-2 text-sm font-semibold text-vs-text border-b border-vs-border pb-1">
@@ -328,9 +355,9 @@ export default function Projects() {
                   <span>{ps.length}</span>
                 </div>
                 {ps.map(p => (
-                  <div key={p.id} className="card flex items-start justify-between gap-4">
+                  <div key={p.id} className="card flex flex-col sm:flex-row sm:items-start justify-between gap-3 sm:gap-4">
                     <div className="min-w-0">
-                      <div className="font-medium flex items-center gap-2">
+                      <div className="font-medium flex flex-wrap items-center gap-2">
                         {p.title}
                         <span className={`text-[10px] px-1.5 py-0.5 rounded uppercase tracking-wide ${projectTypePill(p.project_type)}`}>
                           {projectTypeLabel(p.project_type)}
@@ -348,7 +375,7 @@ export default function Projects() {
                         {CATEGORIES.map(c => <option key={c} value={c}>{c}</option>)}
                       </select>
                       <Link to={`/admin/projects/${p.id}`} className="btn-ghost">Edit</Link>
-                      <button className="btn-ghost text-red-400" onClick={() => remove(p.id)}>Delete</button>
+                      <button className="btn-ghost text-bad" onClick={() => remove(p.id)}>Delete</button>
                     </div>
                   </div>
                 ))}

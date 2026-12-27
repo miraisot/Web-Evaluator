@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 import type { FileMap, ProjectAsset } from '../lib/types'
 import HtmlConsole, { CONSOLE_MAX, consoleBridge, type ConsoleEntry } from './HtmlConsole'
+import { ISOLATION_SHIM, REVIEW_SANDBOX, STUDENT_SANDBOX } from '../lib/previewIsolation'
 
 /**
- * The preview iframe shares the page's process (same-origin srcdoc), so a student's
+ * The student's own preview iframe shares the page's process (same-origin srcdoc), so a student's
  * accidental infinite loop would freeze the whole exam screen. Insert a counter at the
  * top of every `for / while / do` loop body in inline scripts; past the limit it throws,
  * which ends the loop and shows an error in the exam console instead of hanging.
@@ -43,12 +44,20 @@ function guardLoops(doc: string): string {
 }
 
 /**
- * Live preview: builds an iframe srcdoc from the file map.
+ * Live preview: builds one page from the file map and shows it in an iframe
+ * inside public/preview.html (that file explains why).
  * - index.html is used as-is
  * - inline references to styles.css / script.js are rewritten to data URLs
  * - asset library files are exposed via <base> + resolved public URLs
+ *
+ * `isolated` MUST be set wherever someone previews another person's code (admin
+ * review): it keeps that code away from the viewer's login. See previewIsolation.ts.
  */
-export default function Preview({ files, assets }: { files: FileMap; assets: ProjectAsset[] }) {
+export default function Preview({ files, assets, isolated = false }: {
+  files: FileMap
+  assets: ProjectAsset[]
+  isolated?: boolean
+}) {
   const ref = useRef<HTMLIFrameElement>(null)
   // Console state (HTML + JS pages only; React projects use ReactPreview).
   const runRef = useRef(0)
@@ -56,6 +65,20 @@ export default function Preview({ files, assets }: { files: FileMap; assets: Pro
   const nextId = useRef(0)
   const [entries, setEntries] = useState<ConsoleEntry[]>([])
   const [hasJs, setHasJs] = useState(false)
+  // The frame is loaded once; until it says it is ready the page waits here.
+  const latest = useRef<string | null>(null)
+  const ready = useRef(false)
+  const [frameTry, setFrameTry] = useState(0)
+  const [frameFailed, setFrameFailed] = useState(false)
+  function show() {
+    if (ready.current && latest.current !== null) ref.current?.contentWindow?.postMessage({ __previewPage: latest.current }, '*')
+  }
+  useEffect(() => {
+    ready.current = false
+    setFrameFailed(false)
+    const timer = window.setTimeout(() => setFrameFailed(!ready.current), 10_000)
+    return () => window.clearTimeout(timer)
+  }, [frameTry])
 
   useEffect(() => {
     const html = files['index.html'] ?? ''
@@ -114,24 +137,23 @@ export default function Preview({ files, assets }: { files: FileMap; assets: Pro
 
     doc = guardLoops(doc)
 
-    const iframe = ref.current
-    if (!iframe) return
     // Debounce: re-running the preview on every keystroke can run a half-typed
     // loop (e.g. `i--` instead of `i++`) that freezes the student's whole tab.
     const timer = window.setTimeout(() => {
       const run = ++runRef.current
       // The console bridge goes first so it sees every log and error.
-      const bridge = runsJs ? consoleBridge(run) : ''
+      const bridge = runsJs ? consoleBridge(run) + (isolated ? ISOLATION_SHIM : '') : ''
       const page = !bridge ? doc
         : /<head[^>]*>/i.test(doc) ? doc.replace(/<head[^>]*>/i, h => h + bridge)
         : bridge + doc
       pending.current = []
       setEntries([])
       setHasJs(runsJs)
-      iframe.srcdoc = page
+      latest.current = page
+      show()
     }, 600)
     return () => window.clearTimeout(timer)
-  }, [files, assets])
+  }, [files, assets, isolated])
 
   // Console messages from the preview page. Only the current run of our own
   // iframe is accepted; messages are batched so a chatty page can't flood
@@ -146,6 +168,12 @@ export default function Preview({ files, assets }: { files: FileMap; assets: Pro
     }
     const onMessage = (e: MessageEvent) => {
       if (e.source !== ref.current?.contentWindow) return
+      if ((e.data as { __previewReady?: boolean } | null)?.__previewReady) {
+        ready.current = true
+        setFrameFailed(false)
+        show()
+        return
+      }
       const d = e.data as { __examConsole?: number; level?: string; text?: unknown } | null
       if (!d || d.__examConsole !== runRef.current) return
       if (d.level === 'clear') {
@@ -165,10 +193,18 @@ export default function Preview({ files, assets }: { files: FileMap; assets: Pro
 
   return (
     <div ref={wrapperRef} className="w-full h-full flex flex-col bg-white">
+      {frameFailed && (
+        <div className="p-3 flex items-center gap-3 bg-vs-panel text-sm text-warn" role="alert">
+          <span className="flex-1">The preview did not load. Your code is safe.</span>
+          <button className="btn" onClick={() => setFrameTry(n => n + 1)}>Try again</button>
+        </div>
+      )}
       <iframe
+        key={frameTry}
         ref={ref}
         title="preview"
-        sandbox="allow-scripts allow-forms allow-same-origin allow-modals"
+        src="/preview.html"
+        sandbox={isolated ? REVIEW_SANDBOX : STUDENT_SANDBOX}
         className="w-full flex-1 min-h-0 bg-white"
       />
       {hasJs && (

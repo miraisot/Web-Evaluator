@@ -135,12 +135,12 @@ export default function QuizReview({ submissionId, projectId, answers, evaluatio
           Total: <span className="text-vs-text font-mono">{total}</span> / {max}
         </span>
         {evaluation && !evaluation.graded_by && (
-          <span className="text-xs text-sky-300" title="Choice questions were scored automatically when the student submitted.">Auto-graded</span>
+          <span className="text-xs text-info" title="Choice questions were scored automatically when the student submitted.">Auto-graded</span>
         )}
-        {ungraded > 0 && <span className="text-xs text-amber-300">{ungraded} to grade</span>}
+        {ungraded > 0 && <span className="text-xs text-warn">{ungraded} to grade</span>}
         <div className="ml-auto flex items-center gap-3">
-          {savedAt && <span className="text-xs text-emerald-300">Saved at {savedAt}</span>}
-          {err && <span className="text-xs text-red-400">{err}</span>}
+          {savedAt && <span className="text-xs text-ok">Saved at {savedAt}</span>}
+          {err && <span className="text-xs text-bad">{err}</span>}
           {paragraphAnswered && (
             <button
               className="btn-ghost"
@@ -167,16 +167,16 @@ export default function QuizReview({ submissionId, projectId, answers, evaluatio
               <span>{QUESTION_KIND_LABEL[questionKind(q)]}{isCodeQuestion(q) && q.language ? ` · ${q.language}` : ""}</span>
               {q.type === 'paragraph' && aiIds.has(q.id) && (
                 <span
-                  className="rounded border border-sky-700 bg-sky-900/30 px-1.5 py-px text-[10px] text-sky-200"
+                  className="rounded border border-info/50 bg-info/10 px-1.5 py-px text-[10px] text-info"
                   title="Scored by Gemini. Check it, change it if needed, then save."
                 >AI</span>
               )}
               {q.type !== 'paragraph' && (
                 auto === (Number(q.points) || 0) && auto > 0
-                  ? <span className="text-emerald-300">✓ correct</span>
+                  ? <span className="text-ok">✓ correct</span>
                   : chosen.length === 0
                   ? <span className="text-vs-mute">not answered</span>
-                  : <span className="text-red-400">✗ wrong{negativeMarks(q) > 0 ? ` (−${negativeMarks(q)})` : ''}</span>
+                  : <span className="text-bad">✗ wrong{negativeMarks(q) > 0 ? ` (−${negativeMarks(q)})` : ''}</span>
               )}
               {negativeMarks(q) > 0 && chosen.length === 0 && (
                 <span className="text-vs-mute" title="Negative marking applies to wrong answers only">· −{negativeMarks(q)} if wrong</span>
@@ -188,7 +188,7 @@ export default function QuizReview({ submissionId, projectId, answers, evaluatio
                   min={-negativeMarks(q)}
                   max={q.points}
                   step={0.25}
-                  className={`input !w-20 text-xs ${scores[q.id] === '' ? '!border-amber-600' : ''} ${Number(scores[q.id]) < 0 ? '!text-red-300' : ''}`}
+                  className={`input !w-20 text-xs ${scores[q.id] === '' ? '!border-warn/50' : ''} ${Number(scores[q.id]) < 0 ? '!text-bad' : ''}`}
                   value={scores[q.id] ?? ''}
                   onChange={e => setScore(q.id, e.target.value, Number(q.points) || 0, -negativeMarks(q))}
                   placeholder="—"
@@ -222,14 +222,14 @@ export default function QuizReview({ submissionId, projectId, answers, evaluatio
                     <li
                       key={o.id}
                       className={`flex items-start gap-2 rounded border px-3 py-1.5 text-sm ${
-                        isCorrect ? 'border-emerald-700 bg-emerald-900/20'
-                        : picked ? 'border-red-700 bg-red-900/20'
+                        isCorrect ? 'border-ok/50 bg-ok/10'
+                        : picked ? 'border-bad/50 bg-bad/10'
                         : 'border-vs-border'}`}
                     >
                       <span className="w-4 text-vs-mute">{String.fromCharCode(65 + oi)}.</span>
                       <span className="flex-1 whitespace-pre-wrap break-words">{o.text}</span>
                       {picked && <span className="text-xs text-vs-text">← student</span>}
-                      {isCorrect && <span className="text-xs text-emerald-300">correct</span>}
+                      {isCorrect && <span className="text-xs text-ok">correct</span>}
                     </li>
                   )
                 })}

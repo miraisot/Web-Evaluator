@@ -1,7 +1,11 @@
 import { useEffect, useMemo, useState } from 'react'
 import { repeatEvery } from '../lib/timers'
+import { toast } from '../lib/toast'
 import { supabase } from '../lib/supabase'
 import { fetchAll } from '../lib/fetchAll'
+import { downloadCsv } from '../lib/csv'
+import { useDebounced } from '../lib/useDebounced'
+import { LoadError, SkeletonList } from './ListStates'
 import { attendanceModeOf } from '../lib/types'
 
 // Manual attendance for exams that take attendance (assignments.require_admission).
@@ -77,21 +81,6 @@ const dayOf = (d: Date) => d.toLocaleDateString('en-CA') // local YYYY-MM-DD
 const addDays = (day: string, n: number) => { const d = new Date(`${day}T12:00:00`); d.setDate(d.getDate() + n); return dayOf(d) }
 const clock = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
 
-function csvCell(v: unknown): string {
-  const s = v == null ? '' : String(v)
-  return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
-}
-function downloadCsv(filename: string, rows: unknown[][]) {
-  const blob = new Blob(['﻿' + rows.map(r => r.map(csvCell).join(',')).join('\n')], { type: 'text/csv;charset=utf-8;' })
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = url
-  a.download = filename
-  document.body.appendChild(a)
-  a.click()
-  document.body.removeChild(a)
-  URL.revokeObjectURL(url)
-}
 
 const REASON: Record<string, string> = {
   results_released: 'results for this exam are already released. Hide results (Admin → Assignments) to change attendance.',
@@ -101,6 +90,8 @@ const REASON: Record<string, string> = {
 
 export default function AttendanceSheet() {
   const [exams, setExams] = useState<ExamRow[]>([])
+  const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [key, setKey] = useState('')
   const [att, setAtt] = useState<AttendanceRow[]>([])
   const [subs, setSubs] = useState<Map<string, string>>(new Map())
@@ -124,9 +115,12 @@ export default function AttendanceSheet() {
         .order('starts_at', { ascending: true }).order('id', { ascending: true })
         .range(from, to))) as unknown as ExamRow[]
     } catch (e) {
-      console.error('[attendance] load failed:', e)
+      setLoadError((e as Error).message)
+      setLoading(false)
       return // keep what is on screen
     }
+    setLoadError(null)
+    setLoading(false)
     setExams(list)
     setKey(k => {
       if (k && list.some(a => groupKey(a) === k)) return k
@@ -283,9 +277,27 @@ export default function AttendanceSheet() {
       if (!confirm(msg)) return
     }
     setBusy(r.email)
+    // Show the mark at once; put the old one back if the server refuses it.
+    const partIds = new Set(r.parts.map(p => p.assignmentId))
+    const isTheirs = (x: AttendanceRow) => x.email === r.email && partIds.has(x.assignment_id)
+    const before = att.filter(isTheirs)
+    const shownNow: AttendanceRow[] = status === null ? [] : r.parts.map(p => ({
+      ...(p.att ?? { assignment_id: p.assignmentId, email: r.email, requested_at: null, last_attempt_at: null, ip: null }),
+      status, marked_at: new Date().toISOString(), marked_by: null,
+    }))
+    setAtt(all => [...all.filter(x => !isTheirs(x)), ...shownNow])
     const err = await markParts(r, status)
     setBusy(null)
-    if (err) alert(`Could not update ${r.email}: ${err}`)
+    if (err) {
+      setAtt(all => [...all.filter(x => !isTheirs(x)), ...before])
+      toast.error(`Could not update ${r.email}: ${err}`)
+    } else if (ask && status !== 'present') {
+      // Present is one click to correct; the others can lock a student out.
+      const was = statusOf(r)
+      toast.success(`${r.person.name ?? r.email}: ${status === 'absent' ? 'marked absent' : 'mark cleared'}`, {
+        action: { label: 'Undo', run: () => void mark(r, was === 'present' || was === 'absent' ? was : null, false) },
+      })
+    }
     void loadAttendance()
   }
 
@@ -306,9 +318,11 @@ export default function AttendanceSheet() {
     if (!list.length) return
     if (!confirm(`${what} (${list.length})?`)) return
     setBusy('bulk')
-    for (const r of list) {
-      const err = await markParts(r, status)
-      if (err) { alert(`Stopped at ${r.email}: ${err}`); break }
+    // Five students at a time: one by one, a full hall took minutes.
+    for (const group of chunks(list, 5)) {
+      const errs = await Promise.all(group.map(async r => ({ r, err: await markParts(r, status) })))
+      const bad = errs.find(x => x.err)
+      if (bad) { toast.error(`Stopped at ${bad.r.email}: ${bad.err}`); break }
     }
     setBusy(null)
     void loadAttendance()
@@ -321,7 +335,7 @@ export default function AttendanceSheet() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rows, during])
 
-  const q = filter.trim().toLowerCase()
+  const q = useDebounced(filter).trim().toLowerCase()
   const shown = rows.filter(r => (show === 'all' || statusOf(r) === show)
     && (!q || r.email.includes(q) || (r.person.name ?? '').toLowerCase().includes(q) || (r.person.uid ?? '').toLowerCase().includes(q)))
 
@@ -369,10 +383,10 @@ export default function AttendanceSheet() {
     return (
       <div className="space-y-3">
         {dayBar}
-        <div className="text-xs text-vs-mute">
+        {loading ? <SkeletonList rows={2} /> : loadError ? <LoadError what="attendance" message={loadError} onRetry={() => void loadExams()} /> : <div className="text-xs text-vs-mute">
           No exams take attendance on this day. Set <b>Attendance</b> on Admin → Assignments to <b>Before exam</b> (invigilator allows
           entry) or <b>During exam</b> (students start at once; only students marked Present are counted).
-        </div>
+        </div>}
       </div>
     )
   }
@@ -396,8 +410,8 @@ export default function AttendanceSheet() {
     return now < st ? 'upcoming' : now > en ? 'ended' : 'live'
   }
   const PHASE: Record<string, [string, string]> = {
-    live: ['Live now', 'bg-emerald-900/40 text-emerald-300 border-emerald-700'],
-    upcoming: ['Upcoming', 'bg-sky-900/40 text-sky-200 border-sky-800'],
+    live: ['Live now', 'bg-ok/15 text-ok border-ok/50'],
+    upcoming: ['Upcoming', 'bg-info/15 text-info border-info/50'],
     ended: ['Ended', 'bg-vs-bg text-vs-mute border-vs-border'],
   }
   const card = ([k, g]: [string, ExamRow[]]) => {
@@ -428,8 +442,9 @@ export default function AttendanceSheet() {
   const selectedEnded = ended.some(([k]) => k === key)
 
   return (
-    <div className={!during && counts.waiting ? 'rounded border border-amber-500/50 bg-amber-500/5 p-3 space-y-3' : 'space-y-3'}>
+    <div className={!during && counts.waiting ? 'rounded border border-warn/50 bg-warn/5 p-3 space-y-3' : 'space-y-3'}>
       {dayBar}
+      {loadError && <LoadError what="this day's exams" message={loadError} onRetry={() => void loadExams()} />}
 
       <div className="flex flex-wrap gap-2">
         {active.map(card)}
@@ -456,16 +471,16 @@ export default function AttendanceSheet() {
       </div>
 
       {locked && (
-        <div className="text-xs text-amber-300">Results for this exam are released, so attendance is locked. Hide results on Admin → Assignments to change it.</div>
+        <div className="text-xs text-warn">Results for this exam are released, so attendance is locked. Hide results on Admin → Assignments to change it.</div>
       )}
 
       {/* Totals: always visible */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
         {([
           ['Total', rows.length, 'text-vs-text'],
-          ['Not marked', counts.unmarked + counts.waiting, 'text-amber-300'],
-          ['Present', counts.present, 'text-emerald-300'],
-          ['Absent', counts.absent, 'text-red-300'],
+          ['Not marked', counts.unmarked + counts.waiting, 'text-warn'],
+          ['Present', counts.present, 'text-ok'],
+          ['Absent', counts.absent, 'text-bad'],
         ] as const).map(([label, n, cls]) => (
           <div key={label} className="rounded border border-vs-border px-3 py-2">
             <div className="text-[11px] text-vs-mute">{label}</div>
@@ -480,11 +495,11 @@ export default function AttendanceSheet() {
         {chip('unmarked', `Not marked ${counts.unmarked}`)}
         {chip('present', `Present ${counts.present}`)}
         {chip('absent', `Absent ${counts.absent}`)}
-        <input className="input w-auto text-xs ml-auto" placeholder="Search name, UID, email" value={filter} onChange={e => setFilter(e.target.value)} />
+        <input className="input w-auto text-xs ml-auto" type="search" aria-label="Search students" placeholder="Search name, UID, email" value={filter} onChange={e => setFilter(e.target.value)} />
       </div>
 
       {!during && counts.waiting > 0 && (
-        <div className="text-xs text-amber-300">
+        <div className="text-xs text-warn">
           {counts.waiting} student(s) waiting. Check each one is in the room before allowing them in.
         </div>
       )}
@@ -497,13 +512,13 @@ export default function AttendanceSheet() {
           </button>
         )}
         {during ? (
-          <button className="btn-ghost text-xs text-red-400" disabled={busy !== null || locked || !notMarked.length || !examStarted}
+          <button className="btn-ghost text-xs text-bad" disabled={busy !== null || locked || !notMarked.length || !examStarted}
             title={examStarted ? '' : 'Available once the exam has started'}
             onClick={() => void markMany(notMarked, 'absent', 'Mark everyone still not marked ABSENT. Their submissions will not be counted')}>
             Mark everyone left absent ({notMarked.length})
           </button>
         ) : (
-          <button className="btn-ghost text-xs text-red-400" disabled={busy !== null || !counts.unmarked}
+          <button className="btn-ghost text-xs text-bad" disabled={busy !== null || !counts.unmarked}
             onClick={() => void markMany(rows.filter(r => statusOf(r) === 'unmarked'), 'absent', 'Mark everyone not marked (and not waiting) absent')}>
             Mark not-marked absent ({counts.unmarked})
           </button>
@@ -529,25 +544,25 @@ export default function AttendanceSheet() {
                 && r.att.last_attempt_at > r.att.marked_at
               const by = r.att?.marked_by && markers[r.att.marked_by] ? ` by ${markers[r.att.marked_by]}` : ''
               return (
-                <tr key={rk} className={`border-t border-vs-border ${s === 'waiting' ? 'bg-amber-500/10' : ''}`}>
+                <tr key={rk} className={`border-t border-vs-border ${s === 'waiting' ? 'bg-warn/10' : ''}`}>
                   <td className="p-2 font-mono text-xs">{r.person.uid ?? '—'}</td>
                   <td className="p-2">
                     <div>{r.person.name ?? <span className="text-vs-mute">(no name)</span>}</div>
                     <div className="text-xs text-vs-mute font-mono">{r.email}</div>
                   </td>
                   <td className="p-2 text-xs">
-                    {s === 'waiting' && <span className="text-amber-300">✋ Waiting · {r.att?.requested_at ? ago(r.att.requested_at) : ''}{r.att?.ip ? ` · IP ${r.att.ip}` : ''}</span>}
-                    {s === 'unmarked' && <span className="text-amber-300/80">{partly(r) ? 'Partly marked · mark again to set every part' : 'Not marked'}{during ? ' · not counted yet' : ''}</span>}
-                    {s === 'present' && <span className="text-emerald-300">Present · {during ? 'counted' : 'allowed'} {time(r.att?.marked_at ?? null)}{by}</span>}
-                    {s === 'absent' && <span className="text-red-300">Absent{during ? ' · not counted' : ''} · {time(r.att?.marked_at ?? null)}{by}</span>}
-                    {triedAfterAbsent && <div className="text-red-300">Tried to open the exam {ago(r.att!.last_attempt_at!)}{r.att?.ip ? ` · IP ${r.att.ip}` : ''}</div>}
+                    {s === 'waiting' && <span className="text-warn">✋ Waiting · {r.att?.requested_at ? ago(r.att.requested_at) : ''}{r.att?.ip ? ` · IP ${r.att.ip}` : ''}</span>}
+                    {s === 'unmarked' && <span className="text-warn">{partly(r) ? 'Partly marked · mark again to set every part' : 'Not marked'}{during ? ' · not counted yet' : ''}</span>}
+                    {s === 'present' && <span className="text-ok">Present · {during ? 'counted' : 'allowed'} {time(r.att?.marked_at ?? null)}{by}</span>}
+                    {s === 'absent' && <span className="text-bad">Absent{during ? ' · not counted' : ''} · {time(r.att?.marked_at ?? null)}{by}</span>}
+                    {triedAfterAbsent && <div className="text-bad">Tried to open the exam {ago(r.att!.last_attempt_at!)}{r.att?.ip ? ` · IP ${r.att.ip}` : ''}</div>}
                   </td>
                   <td className="p-2 text-xs text-vs-mute">
                     {r.parts.map(p => (
                       <div key={p.assignmentId}>
                         {r.parts.length > 1 && <span className="text-vs-text/70">{p.title}: </span>}
                         {p.submittedAt
-                          ? <span className="text-emerald-300/80">Submitted {time(p.submittedAt)}</span>
+                          ? <span className="text-ok">Submitted {time(p.submittedAt)}</span>
                           : p.att?.requested_at
                             ? <span>Opened {time(p.att.requested_at)}</span>
                             : <span>Not opened</span>}
@@ -562,7 +577,7 @@ export default function AttendanceSheet() {
                       </button>
                     )}
                     {s !== 'absent' && (
-                      <button className="btn-ghost text-xs text-red-400 ml-1" disabled={busy !== null || locked} onClick={() => void mark(r, 'absent')}>Absent</button>
+                      <button className="btn-ghost text-xs text-bad ml-1" disabled={busy !== null || locked} onClick={() => void mark(r, 'absent')}>Absent</button>
                     )}
                     {(s === 'present' || s === 'absent') && (
                       <button className="btn-ghost text-xs ml-1" disabled={busy !== null || locked} onClick={() => void mark(r, null)}>Clear</button>

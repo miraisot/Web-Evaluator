@@ -1,8 +1,15 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
+import { toast } from '../../lib/toast'
 import { supabase } from '../../lib/supabase'
 import { useAuth } from '../../lib/auth'
-import { gradeSubmission, sleep } from '../../lib/aiGrade'
+import { gradeSubmission } from '../../lib/aiGrade'
+import { sleep, withRetry } from '../../lib/retry'
+import { downloadCsv } from '../../lib/csv'
+import { useDebounced } from '../../lib/useDebounced'
+import { usePageState } from '../../lib/pageState'
+import VirtualList from '../../components/VirtualList'
+import { EmptyState, LoadError, SkeletonList } from '../../components/ListStates'
 import { askGradingInstructions } from '../../components/askGradingInstructions'
 import { fetchAll } from '../../lib/fetchAll'
 import type { Submission, Assignment, Project, Profile, Evaluation, Course, Category, Campus, RubricCriterion } from '../../lib/types'
@@ -30,17 +37,6 @@ const LIST_SELECT = 'id, assignment_id, student_id, submitted_at, auto_collected
   + 'student:profiles(email, full_name, uid, campus, semester, section), '
   + 'evaluation:evaluations(total, max_total, graded_at, pending_manual)'
 const PAGE = 1000
-
-// One retry after a short pause: a single dropped request shouldn't fail the page.
-async function withRetry<T>(run: () => PromiseLike<{ data: T | null; error: { message: string } | null }>): Promise<T> {
-  let res = await run()
-  if (res.error) {
-    await sleep(1500)
-    res = await run()
-  }
-  if (res.error) throw new Error(res.error.message)
-  return res.data as T
-}
 
 // Every submission, pages fetched in parallel (the API returns at most 1000
 // rows per request).
@@ -111,30 +107,12 @@ const ATTENDANCE_TEXT: Record<SubAttendance['attendance'], string> = {
 const UNASSIGNED_CAMPUS = '(no campus)'
 type CampusKey = Campus | typeof UNASSIGNED_CAMPUS
 
-function csvCell(v: unknown): string {
-  const s = v == null ? '' : String(v)
-  return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
-}
-
-function downloadCsv(filename: string, header: string[], rows: string[][]) {
-  const csv = [header, ...rows].map(r => r.map(csvCell).join(',')).join('\n')
-  const blob = new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8;' })
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = url
-  a.download = filename
-  document.body.appendChild(a)
-  a.click()
-  document.body.removeChild(a)
-  URL.revokeObjectURL(url)
-}
-
 async function exportCourse(course: Course, rows: Row[], riskOf: (r: Row) => Risk, flaggedExamsOf: (r: Row) => number, attendanceOf: (r: Row) => SubAttendance | undefined) {
   let details: Map<string, EvaluationDetail>
   try {
     details = await loadEvaluationDetails(rows.filter(r => r.evaluation).map(r => r.id))
   } catch (e) {
-    alert(`Could not load the grades for the export: ${(e as Error).message}\nTry again in a moment.`)
+    toast.error(`Could not load the grades for the export: ${(e as Error).message}\nTry again in a moment.`)
     return
   }
   // Projects in one course can have different mark schemes (JU End Sem Q1 and
@@ -183,7 +161,7 @@ async function exportCourse(course: Course, rows: Row[], riskOf: (r: Row) => Ris
     ]
   })
   const stamp = new Date().toISOString().slice(0, 10)
-  downloadCsv(`${course.replace(' ', '-')}-submissions-${stamp}.csv`, header, data)
+  downloadCsv(`${course.replace(' ', '-')}-submissions-${stamp}.csv`, [header, ...data])
 }
 
 type GradeFilter = 'all' | 'graded' | 'ungraded'
@@ -206,23 +184,33 @@ function isGraded(r: Row): boolean {
 
 export default function Submissions() {
   const { profile } = useAuth()
-  const [rows, setRows] = useState<Row[]>([])
-  const [loading, setLoading] = useState(true)
-  const [q, setQ] = useState('')
-  const [gradeFilter, setGradeFilter] = useState<GradeFilter>('all')
-  const [courseFilter, setCourseFilter] = useState<CourseFilter>('all')
-  const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>('all')
-  const [campusFilter, setCampusFilter] = useState<CampusFilter>('all')
+  const [rows, setRows] = usePageState<Row[]>('subs.rows', [])
+  const [loading, setLoading] = useState(rows.length === 0)
+  const [q, setQ] = usePageState('subs.q', '')
+  const [gradeFilter, setGradeFilter] = usePageState<GradeFilter>('subs.grade', 'all')
+  const [courseFilter, setCourseFilter] = usePageState<CourseFilter>('subs.course', 'all')
+  const [categoryFilter, setCategoryFilter] = usePageState<CategoryFilter>('subs.category', 'all')
+  const [campusFilter, setCampusFilter] = usePageState<CampusFilter>('subs.campus', 'all')
   const [grading, setGrading] = useState(false)
   const [gradeProgress, setGradeProgress] = useState<{ done: number; total: number; failed: number; current: string | null }>({ done: 0, total: 0, failed: 0, current: null })
   const [gradeError, setGradeError] = useState<string | null>(null)
-  const [cancelGrading, setCancelGrading] = useState(false)
+  // A ref, not state: the grading loop below must see the click while it runs.
+  const stopGrading = useRef(false)
+  const [stopping, setStopping] = useState(false)
+  useEffect(() => () => { stopGrading.current = true }, [])
+  // Closing the tab stops the grading, so the browser asks first.
+  useEffect(() => {
+    if (!grading) return
+    const ask = (e: BeforeUnloadEvent) => e.preventDefault()
+    window.addEventListener('beforeunload', ask)
+    return () => window.removeEventListener('beforeunload', ask)
+  }, [grading])
   // Exam integrity: per student + assignment counters (exam_integrity_summary).
-  const [summaries, setSummaries] = useState<Map<string, IntegritySummary>>(new Map())
-  const [riskFilter, setRiskFilter] = useState<'all' | RiskLevel | 'repeat'>('all')
+  const [summaries, setSummaries] = usePageState<Map<string, IntegritySummary>>('subs.summaries', new Map())
+  const [riskFilter, setRiskFilter] = usePageState<'all' | RiskLevel | 'repeat'>('subs.risk', 'all')
   // Camera stills per student per exam, and code size vs starter per submission.
-  const [stills, setStills] = useState<Map<string, SnapshotStats>>(new Map())
-  const [growth, setGrowth] = useState<Map<string, CodeGrowth>>(new Map())
+  const [stills, setStills] = usePageState<Map<string, SnapshotStats>>('subs.stills', new Map())
+  const [growth, setGrowth] = usePageState<Map<string, CodeGrowth>>('subs.growth', new Map())
   useEffect(() => {
     fetchAll((from, to) => supabase.from('exam_integrity_summary').select('*')
       .order('assignment_id', { ascending: true }).order('student_id', { ascending: true }).range(from, to))
@@ -239,7 +227,7 @@ export default function Submissions() {
   }, [])
 
   // Attendance (during-exam mode). Reloaded with the list.
-  const [subAttendance, setSubAttendance] = useState<Map<string, SubAttendance>>(new Map())
+  const [subAttendance, setSubAttendance] = usePageState<Map<string, SubAttendance>>('subs.attendance', new Map())
   const attendanceOf = (r: Row) => subAttendance.get(r.id)
 
   // A failed load shows the error and a Retry button, never an empty list
@@ -248,7 +236,7 @@ export default function Submissions() {
   const [reloadKey, setReloadKey] = useState(0)
   useEffect(() => {
     let cancelled = false
-    setLoading(true)
+    setLoading(rows.length === 0)
     setLoadError(null)
     loadSubmissionRows()
       .then(data => { if (!cancelled) setRows(data) })
@@ -321,7 +309,8 @@ export default function Submissions() {
     return c
   }, [rows])
 
-  const filtered = rows.filter(r => {
+  const search = useDebounced(q).trim().toLowerCase()
+  const filtered = useMemo(() => rows.filter(r => {
     if (gradeFilter === 'graded' && !isGraded(r)) return false
     if (gradeFilter === 'ungraded' && isGraded(r)) return false
     if (courseFilter !== 'all' && courseFor(r.assignment.project.project_type) !== courseFilter) return false
@@ -329,13 +318,19 @@ export default function Submissions() {
     if (campusFilter !== 'all' && campusKeyFor(r) !== campusFilter) return false
     if (riskFilter === 'repeat') { if (flaggedExamsOf(r) < REPEAT_FLAG_THRESHOLD) return false }
     else if (riskFilter !== 'all' && riskOf(r).level !== riskFilter) return false
-    if (!q) return true
+    if (!search) return true
     const hay = [
       r.student?.email, r.student?.full_name, r.student?.uid, r.student?.campus,
       r.student?.semester, r.student?.section, r.assignment.project.title,
     ].filter(Boolean).join(' ').toLowerCase()
-    return hay.includes(q.toLowerCase())
-  })
+    return hay.includes(search)
+  // riskOf and flaggedExamsOf only read riskById and flaggedByStudent.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }), [rows, gradeFilter, courseFilter, categoryFilter, campusFilter, riskFilter, search, riskById, flaggedByStudent])
+  const anyFilter = !!search || gradeFilter !== 'all' || courseFilter !== 'all' || categoryFilter !== 'all' || campusFilter !== 'all' || riskFilter !== 'all'
+  function clearFilters() {
+    setQ(''); setGradeFilter('all'); setCourseFilter('all'); setCategoryFilter('all'); setCampusFilter('all'); setRiskFilter('all')
+  }
 
   // Coding: no evaluation yet. Quizzes: choice questions are scored by the
   // database on submit, so only quizzes with paragraph answers still to score.
@@ -356,14 +351,15 @@ export default function Submissions() {
     const instructions = await askGradingInstructions()
     if (instructions === null) return
 
-    setCancelGrading(false)
+    stopGrading.current = false
+    setStopping(false)
     setGrading(true)
     setGradeProgress({ done: 0, total: targets.length, failed: 0, current: null })
 
     let done = 0
     let failed = 0
     for (let i = 0; i < targets.length; i++) {
-      if (cancelGrading) break
+      if (stopGrading.current) break
       const r = targets[i]
       setGradeProgress({ done, total: targets.length, failed, current: `${r.assignment.project.title} — ${r.student?.full_name || r.student?.email || r.assignment.assignee_email || ''}` })
 
@@ -382,7 +378,7 @@ export default function Submissions() {
           break
         } catch (e) {
           const err = e as Error & { status?: number; retryAfterMs?: number }
-          if (err.status === 429 && attempt < 4) {
+          if (err.status === 429 && attempt < 4 && !stopGrading.current) {
             const wait = err.retryAfterMs ?? (2000 * Math.pow(2, attempt))
             await sleep(wait)
             attempt += 1
@@ -390,16 +386,18 @@ export default function Submissions() {
           }
           failed += 1
           console.error('[grade-all]', r.id, err)
+          // Switched off, or paused because Gemini is down: the rest would fail too.
+          if (err.status === 503) { stopGrading.current = true; toast.error(err.message) }
           break
         }
       }
       setGradeProgress({ done, total: targets.length, failed, current: null })
-      if (i < targets.length - 1) await sleep(GRADE_INTERVAL_MS)
+      if (i < targets.length - 1 && !stopGrading.current) await sleep(GRADE_INTERVAL_MS)
     }
 
     setGrading(false)
     setGradeProgress(p => ({ ...p, current: null }))
-    if (failed > 0) setGradeError(`Finished with ${failed} failure(s). Check the console for details.`)
+    if (failed > 0) setGradeError(`Finished with ${failed} failure(s). The reasons are in System → Failed grading, where you can try them again.`)
   }
 
   // Nested grouping: Campus -> Category -> Course -> rows
@@ -439,34 +437,34 @@ export default function Submissions() {
     <div className="space-y-3">
       <div className="flex items-center gap-3 flex-wrap">
         <h2 className="font-semibold">Submissions</h2>
-        <div className="flex items-center gap-1 text-xs">
+        <div className="flex flex-wrap items-center gap-1 text-xs">
           {(['all', 'ungraded', 'graded'] as GradeFilter[]).map(f => (
             <button
               key={f}
               onClick={() => setGradeFilter(f)}
-              className={`px-2 py-1 rounded border ${gradeFilter === f ? 'bg-vs-accent text-white border-vs-accent' : 'border-vs-border text-vs-mute hover:text-vs-text'}`}
+              className={`px-2 py-1 rounded border ${gradeFilter === f ? 'bg-vs-fill text-white border-vs-accent' : 'border-vs-border text-vs-mute hover:text-vs-text'}`}
             >
               {f[0].toUpperCase() + f.slice(1)} <span className="opacity-70">({counts[f]})</span>
             </button>
           ))}
         </div>
-        <div className="flex items-center gap-1 text-xs">
+        <div className="flex flex-wrap items-center gap-1 text-xs">
           {(['all', ...CAMPUS_KEYS] as CampusFilter[]).map(c => (
             <button
               key={c}
               onClick={() => setCampusFilter(c)}
-              className={`px-2 py-1 rounded border ${campusFilter === c ? 'bg-vs-accent text-white border-vs-accent' : 'border-vs-border text-vs-mute hover:text-vs-text'}`}
+              className={`px-2 py-1 rounded border ${campusFilter === c ? 'bg-vs-fill text-white border-vs-accent' : 'border-vs-border text-vs-mute hover:text-vs-text'}`}
             >
               {c === 'all' ? 'All campuses' : c} <span className="opacity-70">({campusCounts[c] ?? 0})</span>
             </button>
           ))}
         </div>
-        <div className="flex items-center gap-1 text-xs" title="Exam integrity signals from activity tracking">
+        <div className="flex flex-wrap items-center gap-1 text-xs" title="Exam integrity signals from activity tracking">
           {(['all', 'flagged', 'review', 'clean', 'untracked'] as const).map(k => (
             <button
               key={k}
               onClick={() => setRiskFilter(k)}
-              className={`px-2 py-1 rounded border ${riskFilter === k ? 'bg-vs-accent text-white border-vs-accent' : 'border-vs-border text-vs-mute hover:text-vs-text'}`}
+              className={`px-2 py-1 rounded border ${riskFilter === k ? 'bg-vs-fill text-white border-vs-accent' : 'border-vs-border text-vs-mute hover:text-vs-text'}`}
             >
               {k === 'all' ? 'Any integrity' : RISK_BADGE[k].label}
               {k !== 'all' && <span className="opacity-70"> ({riskCounts[k]})</span>}
@@ -475,52 +473,55 @@ export default function Submissions() {
           <button
             onClick={() => setRiskFilter('repeat')}
             title={`Students with ${REPEAT_FLAG_THRESHOLD} or more Flagged exams`}
-            className={`px-2 py-1 rounded border ${riskFilter === 'repeat' ? 'bg-vs-accent text-white border-vs-accent' : 'border-vs-border text-vs-mute hover:text-vs-text'}`}
+            className={`px-2 py-1 rounded border ${riskFilter === 'repeat' ? 'bg-vs-fill text-white border-vs-accent' : 'border-vs-border text-vs-mute hover:text-vs-text'}`}
           >
             Repeat cases <span className="opacity-70">({repeatCount})</span>
           </button>
         </div>
-        <div className="flex items-center gap-1 text-xs">
+        <div className="flex flex-wrap items-center gap-1 text-xs">
           {(['all', ...CATEGORIES] as CategoryFilter[]).map(e => (
             <button
               key={e}
               onClick={() => setCategoryFilter(e)}
-              className={`px-2 py-1 rounded border ${categoryFilter === e ? 'bg-vs-accent text-white border-vs-accent' : 'border-vs-border text-vs-mute hover:text-vs-text'}`}
+              className={`px-2 py-1 rounded border ${categoryFilter === e ? 'bg-vs-fill text-white border-vs-accent' : 'border-vs-border text-vs-mute hover:text-vs-text'}`}
             >
               {e === 'all' ? 'All categories' : e} <span className="opacity-70">({categoryCounts[e] ?? 0})</span>
             </button>
           ))}
         </div>
-        <div className="flex items-center gap-1 text-xs">
+        <div className="flex flex-wrap items-center gap-1 text-xs">
           {(['all', ...COURSES] as CourseFilter[]).map(c => (
             <button
               key={c}
               onClick={() => setCourseFilter(c)}
-              className={`px-2 py-1 rounded border ${courseFilter === c ? 'bg-vs-accent text-white border-vs-accent' : 'border-vs-border text-vs-mute hover:text-vs-text'}`}
+              className={`px-2 py-1 rounded border ${courseFilter === c ? 'bg-vs-fill text-white border-vs-accent' : 'border-vs-border text-vs-mute hover:text-vs-text'}`}
             >
               {c === 'all' ? 'All courses' : c} <span className="opacity-70">({courseCounts[c] ?? 0})</span>
             </button>
           ))}
         </div>
         <input
-          className="input max-w-sm ml-auto"
+          className="input sm:max-w-sm sm:ml-auto"
+          type="search"
+          aria-label="Search submissions"
           placeholder="Search name, UID, email, campus, section, project…"
           value={q}
           onChange={e => setQ(e.target.value)}
         />
         {grading ? (
           <button
-            onClick={() => setCancelGrading(true)}
-            className="px-2 py-1 rounded border border-amber-500/50 text-amber-300 text-xs hover:bg-amber-500/10"
+            onClick={() => { stopGrading.current = true; setStopping(true) }}
+            disabled={stopping}
+            className="px-2 py-1 rounded border border-warn/50 text-warn text-xs hover:bg-warn/10 disabled:opacity-60"
             title="Finish the current submission, then stop"
           >
-            Stop grading
+            {stopping ? 'Stopping after this one…' : 'Stop grading'}
           </button>
         ) : (
           <button
             onClick={runGradeAll}
             disabled={ungradedInView.length === 0}
-            className="px-2 py-1 rounded border border-vs-accent text-vs-accent text-xs hover:bg-vs-accent hover:text-white disabled:opacity-40 disabled:cursor-not-allowed"
+            className="px-2 py-1 rounded border border-vs-accent text-vs-accent text-xs hover:bg-vs-fill hover:text-white disabled:opacity-40 disabled:cursor-not-allowed"
             title={ungradedInView.length === 0 ? 'Nothing ungraded in current view' : `Auto-grade ${ungradedInView.length} ungraded submission(s) with Gemini`}
           >
             Grade all ({ungradedInView.length})
@@ -532,29 +533,32 @@ export default function Submissions() {
           {grading && (
             <span className="text-vs-mute">
               Grading {gradeProgress.done + gradeProgress.failed}/{gradeProgress.total}
-              {gradeProgress.failed > 0 && <span className="text-red-400"> · {gradeProgress.failed} failed</span>}
+              {gradeProgress.failed > 0 && <span className="text-bad"> · {gradeProgress.failed} failed</span>}
               {gradeProgress.current && <span className="ml-2 opacity-70">{gradeProgress.current}</span>}
             </span>
           )}
           {!grading && gradeProgress.done > 0 && (
-            <span className="text-emerald-300">
+            <span className="text-ok">
               Graded {gradeProgress.done}/{gradeProgress.total}
-              {gradeProgress.failed > 0 && <span className="text-red-400"> · {gradeProgress.failed} failed</span>}
+              {gradeProgress.failed > 0 && <span className="text-bad"> · {gradeProgress.failed} failed</span>}
             </span>
           )}
-          {gradeError && <span className="text-red-400">{gradeError}</span>}
+          {gradeError && <span className="text-bad">{gradeError}</span>}
         </div>
       )}
-      {loading ? <div className="text-vs-mute">Loading…</div> :
-        loadError ? (
-          <div className="card border-red-500/50 space-y-2">
-            <div className="text-red-400 text-sm">Could not load submissions: {loadError}</div>
-            <div className="text-xs text-vs-mute">Your submissions are safe; only this page failed to load. Check your connection and retry.</div>
-            <button className="btn text-sm" onClick={() => setReloadKey(k => k + 1)}>Retry</button>
-          </div>
-        ) :
-        filtered.length === 0 ? <div className="text-vs-mute">No submissions{q ? ' match.' : ' yet.'}</div> :
-        <div className="space-y-10">
+      {loading ? <SkeletonList rows={6} /> :
+        loadError ? <LoadError what="submissions" message={loadError} onRetry={() => setReloadKey(k => k + 1)} /> :
+        filtered.length === 0 ? (anyFilter && rows.length > 0 ? (
+          <EmptyState title="No submissions match">
+            <button className="btn-ghost" onClick={clearFilters}>Clear search and filters</button>
+          </EmptyState>
+        ) : (
+          <EmptyState title="No submissions yet">
+            <p>They appear here when students submit, or when unfinished work is collected after the deadline.</p>
+            <Link className="btn inline-block" to="/admin/assignments">Assign a project</Link>
+          </EmptyState>
+        )) :
+        <div className="space-y-10 fade-in">
           {grouped.map(([campus, cats]) => {
             const campusTotal = cats.reduce((n, [, courses]) => n + courses.reduce((m, [, items]) => m + items.length, 0), 0)
             return (
@@ -585,8 +589,8 @@ export default function Submissions() {
                           Export CSV
                         </button>
                       </div>
-                      {items.map(r => (
-                <div key={r.id} className="card flex items-center justify-between gap-4">
+                      <VirtualList items={items} keyOf={r => r.id} estimate={124} render={r => (
+                <div className="card flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4">
               <div className="min-w-0">
                 <div className="text-sm font-medium">{r.assignment.project.title}</div>
                 <div className="text-sm text-vs-text">
@@ -599,7 +603,7 @@ export default function Submissions() {
                   {r.student?.section && <span>Section: {r.student.section}</span>}
                   {r.student?.semester && <span>Sem: {r.student.semester}</span>}
                   {r.auto_collected ? (
-                    <span className="text-amber-300" title="The student didn't submit; this is their last autosave, collected after the deadline.">
+                    <span className="text-warn" title="The student didn't submit; this is their last autosave, collected after the deadline.">
                       Auto-collected · last saved {new Date(r.submitted_at).toLocaleString()}
                     </span>
                   ) : (
@@ -607,13 +611,13 @@ export default function Submissions() {
                   )}
                 </div>
               </div>
-              <div className="flex items-center gap-3 shrink-0">
+              <div className="flex flex-wrap items-center gap-2 sm:gap-3 sm:justify-end lg:shrink-0">
                 {(() => {
                   const att = attendanceOf(r)
                   if (!att) return null
                   return att.counted
-                    ? <span className="text-xs px-2 py-1 rounded border border-emerald-500/30 text-emerald-300" title="Attendance taken during the exam: marked Present">Present · counted</span>
-                    : <span className="text-xs px-2 py-1 rounded border border-red-500/40 bg-red-500/10 text-red-300"
+                    ? <span className="text-xs px-2 py-1 rounded border border-ok/30 text-ok" title="Attendance taken during the exam: marked Present">Present · counted</span>
+                    : <span className="text-xs px-2 py-1 rounded border border-bad/40 bg-bad/10 text-bad"
                         title="Attendance taken during the exam: only students marked Present are counted. Correct the mark on Exam security → Attendance if needed.">
                         Not counted ({att.attendance === 'absent' ? 'absent' : 'not marked'})
                       </span>
@@ -623,7 +627,7 @@ export default function Submissions() {
                   return (
                     <>
                       {flaggedExamsOf(r) >= REPEAT_FLAG_THRESHOLD && (
-                        <span className="text-xs px-2 py-1 rounded border border-red-500/40 text-red-300" title="Flagged exams for this student across all their submissions">
+                        <span className="text-xs px-2 py-1 rounded border border-bad/40 text-bad" title="Flagged exams for this student across all their submissions">
                           Flagged in {flaggedExamsOf(r)} exams
                         </span>
                       )}
@@ -635,13 +639,13 @@ export default function Submissions() {
                 })()}
                 {r.evaluation?.pending_manual ? (
                   <span
-                    className="text-xs px-2 py-1 rounded bg-amber-500/10 text-amber-300 border border-amber-500/30 font-mono"
+                    className="text-xs px-2 py-1 rounded bg-warn/10 text-warn border border-warn/30 font-mono"
                     title="Choice questions were auto-graded; paragraph answers still need a grade."
                   >
                     {r.evaluation.total}/{r.evaluation.max_total} · {r.evaluation.pending_manual} to review
                   </span>
                 ) : r.evaluation ? (
-                  <span className="text-xs px-2 py-1 rounded bg-emerald-500/10 text-emerald-300 border border-emerald-500/30 font-mono">
+                  <span className="text-xs px-2 py-1 rounded bg-ok/10 text-ok border border-ok/30 font-mono">
                     {r.evaluation.total}/{r.evaluation.max_total}
                   </span>
                 ) : (
@@ -652,7 +656,7 @@ export default function Submissions() {
                 </Link>
               </div>
             </div>
-                      ))}
+                      )} />
                     </div>
                   ))}
                 </div>

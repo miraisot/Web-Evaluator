@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Preview</title>
+    <style>html, body, iframe { margin: 0; border: 0; width: 100%; height: 100%; display: block; background: #fff; overflow: hidden }</style>
+  </head>
+  <body>
+    <!-- Frame around the live preview of a student's page (src/components/Preview.tsx).
+         The site's own pages only run the site's own scripts (Content-Security-Policy
+         in vercel.json). An iframe filled by a page inherits that page's rules, and the
+         student's scripts would not run. They inherit the rules of this page instead,
+         which has none for scripts. It is loaded once and then works offline. -->
+    <iframe id="page" title="preview"></iframe>
+    <script>
+      (function () {
+        if (window.parent === window) return
+        var page = document.getElementById('page')
+        window.addEventListener('message', function (e) {
+          // Pages to show: only from the site itself.
+          if (e.source === window.parent && e.origin === location.origin) {
+            if (e.data && typeof e.data.__previewPage === 'string') page.srcdoc = e.data.__previewPage
+          // Console lines of the student's page go on to the site.
+          } else if (e.source === page.contentWindow) {
+            window.parent.postMessage(e.data, '*')
+          }
+        })
+        window.parent.postMessage({ __previewReady: true }, '*')
+      })()
+    </script>
+  </body>
+</html>

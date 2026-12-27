@@ -78,11 +78,96 @@ apply.
 - RLS enforces: students can only read projects/assets they're assigned to;
   they can only insert a submission for *their own* assignment, during the
   valid time window; only admins can read all submissions.
-- The preview iframe is sandboxed with `allow-scripts allow-forms
-  allow-same-origin`. Student JS runs in that iframe, isolated from the
-  admin app shell. Do not relax the sandbox.
+- Marks can be read by a student only after faculty release them, and students
+  cannot change their profile (exams are assigned by email).
+- When an admin opens a submission, the student's code runs in an iframe
+  **without** `allow-same-origin`, so it cannot read the admin's login. Never
+  add `allow-same-origin` to `REVIEW_SANDBOX` (`src/lib/previewIsolation.ts`).
+  A student's own preview has it, because exam tasks use `localStorage` and
+  `prompt()`; it only ever runs that student's own code.
+- Turn on **Confirm email** (Authentication → Providers → Email) in production.
+  Without it anyone can sign up with someone else's email and get the exams
+  assigned to that address. Real use also needs custom SMTP.
+- **Two-factor login** for admins: Admin → System → *Set up*. From then on the
+  database gives that account no admin rights without the code, so a stolen
+  password opens nothing. Lost phone: in Supabase, Authentication → Users → the
+  user → remove the MFA factor. Adding a second phone avoids that. (TOTP must be
+  on under Authentication → Multi-Factor; it is by default.) Students don't get
+  it, because phones are not allowed in exams.
+- **Feature switches** (Admin → System) turn AI grading, camera proctoring, new
+  accounts or error reports off for everyone in one click. The server checks
+  them. The camera switch applies when a student opens or reloads an exam.
+- **Error reports** (Admin → System) list what broke in people's browsers. They
+  hold no name, email, id or student work, and are deleted after 60 days.
+- The Gemini key is only a Supabase function secret (`GEMINI_API_KEY`). Nothing
+  secret goes in a `VITE_` variable: those are readable in the browser.
+- **Failed grading** (Admin → System): every AI grading is written down before it
+  starts and removed when it succeeds. What fails, or is cut off when a server
+  stops, waits there with its reason and a *Try again* button.
+- Only the site's own scripts run (Content-Security-Policy). A student's page runs
+  inside `public/preview.html`, which has looser rules of its own.
+- The database refuses work over 5 MB, and project files over 25 MB or of a type
+  not listed in `src/lib/uploads.ts`.
+- Logins use a token in a header, not a cookie, so another site can't act in a
+  student's name (CSRF). Keep **refresh token rotation** on in Supabase →
+  Authentication → Sessions. Password-reset links work once.
+- The `grade-submission` function limits calls per person, stops calling Gemini
+  for a minute after five failures in a row, and logs one JSON line per event
+  with a `request_id` (also in the `x-request-id` response header) and no names,
+  emails or answers.
 
 ## 7. Deploy
 
 - Any static host (Vercel, Netlify, Cloudflare Pages). `npm run build`
-  outputs `dist/`. Set the same two env vars in the host.
+  outputs `dist/`. The caching and security headers are in `vercel.json`; another
+  host needs the same ones, with `/preview.html` as the exception it is there. Set the same two env vars in the host.
+- After a deploy: `npm run health -- https://your-site.example` checks the page,
+  its script, the caching and the security headers. GitHub runs it after every
+  production deployment. If it fails, use **Instant Rollback** in Vercel.
+- Existing databases: run new `supabase/migration_*.sql` files in the SQL
+  Editor. The last three are `migration_security_hardening.sql`, then
+  `migration_indexes_flags_errors_2fa.sql`, then
+  `migration_3_limits_grading_queue_versions.sql`. Run them **before** deploying
+  the site and the `grade-submission` function. Admin → System shows a warning if
+  the site needs a newer one than the database has.
+- A new migration: name it `migration_<next number>_<name>.sql`, end it by adding
+  itself to `schema_migrations`, append the same SQL to `schema.sql`, and raise
+  `DB_VERSION` in `src/lib/dbVersion.ts`. A test checks all four.
+- `.github/workflows/watch.yml` checks the live site and its database every 15
+  minutes, and GitHub emails when it fails. Vercel and Supabase restart their own
+  servers, so there is none here to restart.
+- **Phone alert**: install the free ntfy app, subscribe to a long random topic
+  name, and save `https://ntfy.sh/<that name>` in GitHub → Settings → Secrets and
+  variables → Actions as `ALERT_URL`. The phone then rings when the site check
+  fails. Anyone who knows the name can read the alerts, so keep it random; they
+  hold no student data.
+- New outside service in the site (a script, a font, an API)? Add its address to
+  the Content-Security-Policy in `vercel.json`, or the browser blocks it. Blocked
+  things are listed in Admin → System.
+- Dependabot opens weekly pull requests with library updates, and CI tests them.
+
+### Staging
+
+Try changes on a second, free Supabase project instead of the live one:
+
+1. Create the project, then `cp .env.staging.example .env.staging` and fill it in.
+2. `npm run db:apply:staging`, then `npm run db:seed:staging` for practice data.
+3. `npm run dev:staging`. An orange STAGING label shows at the top.
+4. In Vercel → Settings → Environment Variables, give **Preview** the same three
+   `VITE_` values. Every pull request then gets a preview that uses staging.
+
+**How many students can it take?** `npm run load:staging` lets up to 800 practice
+students open, save and submit together, in four rounds of about 13 seconds, and
+prints how fast the answers came. Never run it during an exam week on a shared
+plan, and use the same Supabase plan as the live project if the number matters.
+
+These commands stop if `.env.staging` is missing or points at the live project.
+Plain `npm run dev` uses `.env`, which may be the live one.
+
+## 8. Tests and backups
+
+- `npm test` runs the access rules in `supabase/schema.sql` on a throwaway
+  in-memory Postgres (roles, exam windows, uploads, marks), the grading function
+  with a fake Gemini, and a backup restore. It never touches a real project.
+- `npm run db:dump` writes a backup to `backups/` (never commit it: it holds
+  student emails and password hashes). Run it before every migration.

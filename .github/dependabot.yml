@@ -1,0 +1,14 @@
+# Weekly pull requests with library updates; CI tests each one. Small updates
+# come together, big ones one at a time. Merge them when no exam is running.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule: { interval: weekly, day: saturday }
+    open-pull-requests-limit: 5
+    groups:
+      small-updates:
+        update-types: [minor, patch]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: monthly }

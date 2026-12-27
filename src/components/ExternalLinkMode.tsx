@@ -81,7 +81,7 @@ export default function ExternalLinkMode({ problemStatement, value, onChange, di
 
           <div>
             <label className="label">
-              GitHub repository URL <span className="text-red-400">*</span>
+              GitHub repository URL <span className="text-bad">*</span>
             </label>
             <input
               className="input"
@@ -93,7 +93,7 @@ export default function ExternalLinkMode({ problemStatement, value, onChange, di
               required
             />
             {touched.repo && value.repo_url && !repoOk && (
-              <div className="text-xs text-red-400 mt-1">
+              <div className="text-xs text-bad mt-1">
                 Must be a valid https URL on github.com.
               </div>
             )}
@@ -110,7 +110,7 @@ export default function ExternalLinkMode({ problemStatement, value, onChange, di
               disabled={disabled}
             />
             {touched.deployed && value.deployed_url && !deployedOk && (
-              <div className="text-xs text-red-400 mt-1">
+              <div className="text-xs text-bad mt-1">
                 Must be a valid http(s) URL.
               </div>
             )}

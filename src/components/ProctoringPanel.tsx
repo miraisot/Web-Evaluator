@@ -1,4 +1,5 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react'
+import Dialog from './Dialog'
 import { openCamera, startMonitor, type CameraState, type Monitor } from '../lib/proctoring/monitor'
 import type { AlertKind } from '../lib/proctoring/analyzer'
 
@@ -86,31 +87,31 @@ export default forwardRef<ProctoringPanelHandle, {
       <div className="fixed bottom-3 left-3 z-40 w-36 rounded overflow-hidden border border-vs-border bg-black shadow-lg" title="Camera proctoring: only you should be in view">
         <video ref={videoRef} muted playsInline className="w-full aspect-[4/3] object-cover -scale-x-100" />
         <div className="flex items-center gap-1 px-1.5 py-0.5 text-[10px] bg-vs-panel">
-          <span className={`inline-block h-1.5 w-1.5 rounded-full ${camera === 'on' ? 'bg-emerald-400' : 'bg-red-500'}`} />
+          <span className={`inline-block h-1.5 w-1.5 rounded-full ${camera === 'on' ? 'bg-ok' : 'bg-bad'}`} />
           <span className="text-vs-mute">{camera === 'on' ? 'Camera on' : 'Camera off'}</span>
         </div>
       </div>
 
       {warning && camera === 'on' && (
-        <div className="fixed bottom-3 left-44 z-40 max-w-sm rounded border border-amber-500/50 bg-amber-950/90 px-3 py-2 text-sm text-amber-100 shadow-lg" role="alert">
+        <div className="fixed bottom-3 left-44 z-40 max-w-sm rounded border border-warn/50 bg-vs-panel px-3 py-2 text-sm text-warn shadow-lg" role="alert">
           {warning}
         </div>
       )}
 
       {camera === 'off' && (
-        <div className="fixed inset-0 z-[70] bg-black/90 grid place-items-center p-6">
+        <Dialog label="Your camera is off" className="z-[70] bg-black/90 grid place-items-center p-6">
           <div className="card max-w-md text-center space-y-3">
             <div className="text-4xl">📷</div>
             <h1 className="text-lg font-semibold">Your camera is off</h1>
             <p className="text-sm text-vs-mute">
               The exam is hidden until your camera is back on. This is recorded. Your work is saved.
             </p>
-            {restartError && <p className="text-sm text-red-300">{restartError}</p>}
+            {restartError && <p className="text-sm text-bad">{restartError}</p>}
             <button className="btn" disabled={restarting} onClick={() => void restart()}>
               {restarting ? 'Starting…' : 'Turn camera back on'}
             </button>
           </div>
-        </div>
+        </Dialog>
       )}
     </>
   )

@@ -2578,3 +2578,460 @@ revoke all on function public.set_exam_attendance(uuid, text, text) from public,
 grant execute on function public.set_exam_attendance(uuid, text, text) to authenticated;
 
 notify pgrst, 'reload schema';
+
+-- =====================================================================
+-- Security hardening (same as migration_security_hardening.sql). Keep LAST.
+-- =====================================================================
+-- Security hardening. Needs every earlier migration (it replaces a policy from
+-- migration_attendance_during.sql, so run this one LAST; if you ever re-run
+-- that file, run this one again after it).
+--
+-- 1. The policy that let a student update their own profile row read the
+--    profiles table from inside its own check, so Postgres refused EVERY
+--    profile update ("infinite recursion"), an admin's too. Repairing it as
+--    written would let students change their `email`, and exams are assigned by
+--    email. Nothing in the app edits a student's own profile, so the policy is
+--    removed: students read their profile, admins can edit profiles again.
+-- 2. A student could read their marks and feedback through the API before
+--    faculty pressed "Release results": only the page hid them. The database
+--    now checks results_released.
+-- 3. A student could choose the "submitted at" time and the "auto-collected"
+--    flag of their own submission. The server now sets both.
+-- 4. The proctoring bucket accepts only small JPEG stills.
+-- 5. Shared counters for the grade-submission function: a rate limit per
+--    person and a pause switch for when Gemini keeps failing. They live in the
+--    database because every function call may run on a different server.
+--
+-- DATA SAFETY: no submission, draft, grade or attendance row is changed or
+-- deleted. Two small tables are added. Idempotent; the same SQL is appended to
+-- schema.sql.
+
+-- ---------- 1. students cannot edit their own profile row -------------------
+drop policy if exists profiles_self_update on public.profiles;
+
+-- ---------- 2. marks only after they are released ----------------------------
+drop policy if exists evaluations_self_read on public.evaluations;
+create policy evaluations_self_read on public.evaluations for select using (
+  exists (
+    select 1
+    from public.submissions s
+    join public.assignments a on a.id = s.assignment_id
+    where s.id = evaluations.submission_id
+      and s.student_id = (select auth.uid())
+      and a.results_released
+      and public.attendance_counted(s.assignment_id, s.student_id)
+  )
+);
+
+-- ---------- 3. the server decides when a submission arrived ------------------
+-- Not security definer on purpose: current_user is then the API role for a
+-- student's insert, and the table owner for collect_expired_drafts() and
+-- backup restores, which keep the values they set.
+create or replace function public.on_submission_stamp() returns trigger
+language plpgsql set search_path = public as $$
+begin
+  if current_user in ('authenticated', 'anon') then
+    new.submitted_at := now();
+    new.auto_collected := false;
+  end if;
+  return new;
+end $$;
+revoke all on function public.on_submission_stamp() from public, anon, authenticated;
+drop trigger if exists submissions_stamp on public.submissions;
+create trigger submissions_stamp before insert on public.submissions
+  for each row execute function public.on_submission_stamp();
+
+-- ---------- 4. proctoring stills: small JPEGs only ---------------------------
+-- The app uploads 320x240 JPEGs (about 20 KB).
+update storage.buckets
+   set file_size_limit = 1048576, allowed_mime_types = array['image/jpeg']
+ where id = 'proctoring';
+
+-- ---------- 5. rate limit + pause switch for the AI function -----------------
+create table if not exists public.api_rate_limits (
+  key text primary key,
+  window_start timestamptz not null default now(),
+  hits integer not null default 0
+);
+create table if not exists public.service_health (
+  name text primary key,
+  failures integer not null default 0,
+  open_until timestamptz,          -- calls are paused until then
+  updated_at timestamptz not null default now()
+);
+-- No policies: only the service role (edge functions) uses them.
+alter table public.api_rate_limits enable row level security;
+alter table public.service_health  enable row level security;
+
+-- Counts one call; false when the caller is over the limit for this window.
+create or replace function public.take_rate_limit(p_key text, p_max integer, p_window_s integer) returns boolean
+language sql volatile security definer set search_path = public as $$
+  insert into public.api_rate_limits as r (key, window_start, hits)
+  values (p_key, now(), 1)
+  on conflict (key) do update set
+    hits = case when r.window_start <= now() - make_interval(secs => p_window_s) then 1 else r.hits + 1 end,
+    window_start = case when r.window_start <= now() - make_interval(secs => p_window_s) then now() else r.window_start end
+  returning hits <= p_max
+$$;
+
+-- Seconds left in the pause; 0 = the service may be called.
+create or replace function public.service_paused_for(p_name text) returns integer
+language sql stable security definer set search_path = public as $$
+  select coalesce((
+    select greatest(0, ceil(extract(epoch from open_until - now())))::integer
+    from public.service_health where name = p_name
+  ), 0)
+$$;
+
+-- Records the outcome of a call. Five failures in a row pause the service for
+-- a minute; after the pause one more failure pauses it again, one success
+-- clears it.
+create or replace function public.report_service(p_name text, p_ok boolean) returns void
+language sql volatile security definer set search_path = public as $$
+  insert into public.service_health as h (name, failures, open_until, updated_at)
+  values (p_name, case when p_ok then 0 else 1 end, null, now())
+  on conflict (name) do update set
+    failures = case when p_ok then 0 else least(h.failures + 1, 5) end,
+    open_until = case when p_ok then null
+                      when h.failures + 1 >= 5 then now() + interval '60 seconds'
+                      else h.open_until end,
+    updated_at = now()
+$$;
+
+revoke all on function public.take_rate_limit(text, integer, integer) from public, anon, authenticated;
+revoke all on function public.service_paused_for(text)               from public, anon, authenticated;
+revoke all on function public.report_service(text, boolean)          from public, anon, authenticated;
+grant execute on function public.take_rate_limit(text, integer, integer) to service_role;
+grant execute on function public.service_paused_for(text)                to service_role;
+grant execute on function public.report_service(text, boolean)           to service_role;
+
+notify pgrst, 'reload schema';
+
+-- =====================================================================
+-- Indexes, two-factor login, switches, error reports (same as migration_indexes_flags_errors_2fa.sql)
+-- =====================================================================
+-- Indexes, two-factor login, feature switches, error reports, health check.
+-- Run after migration_security_hardening.sql (it uses that file's rate limit).
+--
+-- 1. Indexes for lookups that read whole tables, above all a student's own
+--    submissions, which the home page asks for on every visit.
+-- 2. Two-factor login is enforced here, not only on the page: an admin who has
+--    set it up counts as an admin only after entering the code. A stolen
+--    password alone then opens nothing. Admins who have not set it up are not
+--    affected.
+-- 3. feature_flags: switches an admin can turn off in one click
+--    (Admin → System). A missing switch counts as on.
+-- 4. client_errors: what broke in someone's browser, without who it was.
+-- 5. app_health(): lets the scheduled check see that the database answers and
+--    whether errors are piling up.
+-- 6. Signed-out visitors can no longer read any table. Before, anyone with the
+--    site's public key could list the assignments published to everyone (their
+--    times and settings; the exam itself was already refused).
+--
+-- DATA SAFETY: no existing row is changed or deleted. Building the indexes
+-- pauses writes for a moment, so run it when no exam is running. Idempotent;
+-- the same SQL is appended to schema.sql.
+
+-- ---------- 0. stop here if the login tables can't be read -------------------
+-- is_admin() below reads auth.mfa_factors. If that were not allowed, every
+-- admin check would fail, so nothing is changed in that case.
+do $$ begin
+  if not has_table_privilege('auth.mfa_factors', 'select') then
+    raise exception 'This role cannot read auth.mfa_factors. Run this in the Supabase SQL Editor.';
+  end if;
+end $$;
+
+-- ---------- 1. indexes --------------------------------------------------------
+create index if not exists submissions_student_idx   on public.submissions (student_id);
+create index if not exists submissions_recent_idx    on public.submissions (submitted_at desc, id);
+create index if not exists assignments_ends_idx      on public.assignments (ends_at, starts_at);
+create index if not exists assignments_project_idx   on public.assignments (project_id);
+create index if not exists project_assets_project_idx on public.project_assets (project_id);
+create index if not exists drafts_student_idx        on public.submission_drafts (student_id);
+create index if not exists draft_versions_student_idx on public.submission_draft_versions (student_id);
+create index if not exists draft_heads_student_idx   on public.draft_version_heads (student_id);
+create index if not exists exam_sessions_student_idx on public.exam_sessions (student_id);
+create index if not exists exam_events_by_student_idx on public.exam_events (student_id);
+create index if not exists exam_events_session_idx   on public.exam_events (session_id);
+create index if not exists exam_challenges_assignment_idx on public.exam_challenges (assignment_id);
+create index if not exists exam_challenges_student_idx on public.exam_challenges (student_id);
+create index if not exists exam_reentry_assignment_idx on public.exam_reentry_requests (assignment_id);
+create index if not exists exam_reentry_student_idx  on public.exam_reentry_requests (student_id);
+
+-- ---------- 2. two-factor login ------------------------------------------------
+create or replace function public.is_admin() returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (
+    select 1 from public.profiles where id = auth.uid() and role = 'admin'
+  ) and (
+    coalesce(auth.jwt() ->> 'aal', 'aal1') = 'aal2'
+    or not exists (select 1 from auth.mfa_factors where user_id = auth.uid() and status = 'verified')
+  )
+$$;
+
+-- ---------- 3. feature switches -------------------------------------------------
+create table if not exists public.feature_flags (
+  key text primary key,
+  enabled boolean not null default true,
+  label text not null,
+  description text not null,
+  updated_at timestamptz not null default now(),
+  updated_by uuid references public.profiles(id) on delete set null
+);
+insert into public.feature_flags (key, label, description) values
+  ('ai_grading', 'AI grading', 'Gemini grades code and written quiz answers. Off: everything waits for a teacher.'),
+  ('camera_proctoring', 'Camera proctoring', 'Camera and microphone checks in exams that require them. Off: those exams open without a camera.'),
+  ('sign_ups', 'New accounts', 'Anyone can create a student account. Off: only existing accounts can sign in.'),
+  ('error_reports', 'Error reports', 'Browsers report crashes to the list below.')
+on conflict (key) do update set label = excluded.label, description = excluded.description;
+
+alter table public.feature_flags enable row level security;
+drop policy if exists feature_flags_admin_read  on public.feature_flags;
+drop policy if exists feature_flags_admin_write on public.feature_flags;
+create policy feature_flags_admin_read  on public.feature_flags for select using ((select public.is_admin()));
+create policy feature_flags_admin_write on public.feature_flags for update
+  using ((select public.is_admin())) with check ((select public.is_admin()));
+-- Only the switch itself can be changed; the trigger records who did it.
+revoke insert, update, delete on public.feature_flags from anon, authenticated;
+grant update (enabled) on public.feature_flags to authenticated;
+
+create or replace function public.on_feature_flag_change() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  new.updated_at := now();
+  new.updated_by := auth.uid();
+  return new;
+end $$;
+revoke all on function public.on_feature_flag_change() from public, anon, authenticated;
+drop trigger if exists feature_flags_stamp on public.feature_flags;
+create trigger feature_flags_stamp before update of enabled on public.feature_flags
+  for each row execute function public.on_feature_flag_change();
+
+create or replace function public.flag_on(p_key text) returns boolean
+language sql stable security definer set search_path = public as $$
+  select coalesce((select enabled from public.feature_flags where key = p_key), true)
+$$;
+revoke all on function public.flag_on(text) from public, anon, authenticated;
+grant execute on function public.flag_on(text) to service_role;
+
+-- Same as migration_proctoring.sql plus the switch.
+create or replace function public.exam_proctoring_settings(p_assignment uuid) returns json
+language sql stable security definer set search_path = public as $$
+  select coalesce(
+    (select json_build_object('enabled', c.proctoring_enabled and public.flag_on('camera_proctoring'), 'snapshot_interval_s', c.snapshot_interval_s)
+       from public.assignments a join public.seb_configs c on c.id = a.seb_config_id
+      where a.id = p_assignment
+        and (a.is_public or lower(a.assignee_email) = public.current_email())),
+    json_build_object('enabled', false, 'snapshot_interval_s', 60))
+$$;
+
+create or replace function public.on_sign_up_allowed() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if not public.flag_on('sign_ups') then
+    raise exception 'New accounts are switched off';
+  end if;
+  return new;
+end $$;
+revoke all on function public.on_sign_up_allowed() from public, anon, authenticated;
+drop trigger if exists sign_up_allowed on auth.users;
+create trigger sign_up_allowed before insert on auth.users
+  for each row execute function public.on_sign_up_allowed();
+
+-- ---------- 4. error reports ----------------------------------------------------
+create table if not exists public.client_errors (
+  id bigint generated always as identity primary key,
+  fingerprint text not null unique,     -- the same error is one row, counted
+  message text not null,
+  stack text,
+  page text,
+  release text,
+  browser text,
+  hits integer not null default 1,
+  recent_hits integer not null default 1,           -- since recent_since
+  recent_since timestamptz not null default now(),  -- starts again after an hour
+  first_seen timestamptz not null default now(),
+  last_seen timestamptz not null default now(),
+  resolved_at timestamptz                           -- cleared if it comes back
+);
+create index if not exists client_errors_recent_idx on public.client_errors (last_seen desc);
+alter table public.client_errors enable row level security;
+drop policy if exists client_errors_admin on public.client_errors;
+create policy client_errors_admin on public.client_errors for all
+  using ((select public.is_admin())) with check ((select public.is_admin()));
+
+-- Called by any browser, signed in or not (the login page can break too), so
+-- it is limited per person and for all signed-out visitors together, and every
+-- text is cut short. No user id, name or email is stored.
+create or replace function public.report_client_error(
+  p_message text, p_stack text default null, p_page text default null, p_release text default null, p_browser text default null
+) returns void
+language plpgsql volatile security definer set search_path = public as $$
+begin
+  if coalesce(p_message, '') = '' or not public.flag_on('error_reports') then return; end if;
+  if not public.take_rate_limit('error:' || coalesce(auth.uid()::text, 'signed-out'),
+                                case when auth.uid() is null then 100 else 20 end, 3600) then return; end if;
+  insert into public.client_errors as e (fingerprint, message, stack, page, release, browser)
+  values (md5(left(p_message, 300) || '|' || coalesce(left(p_page, 200), '')),
+          left(p_message, 300), left(p_stack, 2000), left(p_page, 200), left(p_release, 60), left(p_browser, 200))
+  on conflict (fingerprint) do update set
+    hits = e.hits + 1,
+    recent_hits  = case when e.recent_since < now() - interval '1 hour' then 1 else e.recent_hits + 1 end,
+    recent_since = case when e.recent_since < now() - interval '1 hour' then now() else e.recent_since end,
+    last_seen = now(), resolved_at = null,
+    stack = excluded.stack, release = excluded.release, browser = excluded.browser;
+  delete from public.client_errors where last_seen < now() - interval '60 days';
+end $$;
+revoke all on function public.report_client_error(text, text, text, text, text) from public;
+grant execute on function public.report_client_error(text, text, text, text, text) to anon, authenticated;
+
+-- ---------- 5. health check -------------------------------------------------------
+create or replace function public.app_health() returns json
+language sql stable security definer set search_path = public as $$
+  select json_build_object('ok', true, 'errors_last_hour', coalesce((
+    select sum(recent_hits) from public.client_errors
+    where resolved_at is null and last_seen > now() - interval '1 hour'), 0))
+$$;
+revoke all on function public.app_health() from public;
+grant execute on function public.app_health() to anon, authenticated;
+
+-- ---------- 6. nothing for signed-out visitors ------------------------------------
+-- The app reads tables only after sign-in; row security still decides which rows.
+revoke all on all tables in schema public from anon;
+
+notify pgrst, 'reload schema';
+
+-- =====================================================================
+-- Limits, failed-grading queue, history (same as migration_3_limits_grading_queue_versions.sql)
+-- =====================================================================
+-- Migration 3: size and shape limits, failed-grading queue, migration history.
+-- Run after migration_indexes_flags_errors_2fa.sql.
+--
+-- 1. schema_migrations records which of these files this database has. Admin →
+--    System shows a warning when the site expects a newer one. From here on
+--    every migration is numbered and ends by recording itself.
+-- 2. The database refuses data the app would never send: work over 5 MB or not
+--    a set of files, an exam that closes before it opens, a project without a
+--    title. The page checks most of this too, but a page can be bypassed.
+-- 3. Project files: 25 MB each, and only the types listed here.
+-- 4. grading_jobs: every AI grading is written down before it starts and
+--    removed when it succeeds. What is left failed, or was cut off when the
+--    server stopped, and can be retried in Admin → System.
+--
+-- DATA SAFETY: no existing row is changed or deleted. The new checks are "not
+-- valid" on purpose: they apply to rows written from now on. Idempotent; the
+-- same SQL is appended to schema.sql.
+
+-- ---------- 1. migration history --------------------------------------------------
+create table if not exists public.schema_migrations (
+  version integer primary key,
+  name text not null,
+  applied_at timestamptz not null default now()
+);
+alter table public.schema_migrations enable row level security;
+drop policy if exists schema_migrations_admin_read on public.schema_migrations;
+create policy schema_migrations_admin_read on public.schema_migrations for select using ((select public.is_admin()));
+revoke all on public.schema_migrations from anon;
+revoke insert, update, delete on public.schema_migrations from authenticated;
+
+do $$ begin
+  if to_regclass('public.api_rate_limits') is null or to_regclass('public.client_errors') is null then
+    raise exception 'Run migration_security_hardening.sql, then migration_indexes_flags_errors_2fa.sql first.';
+  end if;
+end $$;
+insert into public.schema_migrations (version, name) values
+  (1, 'security_hardening'), (2, 'indexes_flags_errors_2fa')
+on conflict (version) do nothing;
+
+-- ---------- 2. limits ---------------------------------------------------------------
+alter table public.submissions       drop constraint if exists work_must_be_files_up_to_5_mb;
+alter table public.submission_drafts drop constraint if exists work_must_be_files_up_to_5_mb;
+alter table public.assignments       drop constraint if exists must_close_after_it_opens;
+alter table public.projects          drop constraint if exists project_title_or_size;
+-- Not for drafts the server hands in at the deadline: one oversized draft from
+-- before this migration would stop the collection for every student.
+alter table public.submissions       add constraint work_must_be_files_up_to_5_mb
+  check (auto_collected or (jsonb_typeof(files) = 'object' and octet_length(files::text) <= 5242880)) not valid;
+alter table public.submission_drafts add constraint work_must_be_files_up_to_5_mb
+  check (jsonb_typeof(files) = 'object' and octet_length(files::text) <= 5242880) not valid;
+alter table public.assignments       add constraint must_close_after_it_opens
+  check (ends_at > starts_at) not valid;
+alter table public.projects          add constraint project_title_or_size
+  check (length(btrim(title)) between 1 and 300
+     and octet_length(description) <= 2097152
+     and octet_length(starter_files::text) <= 5242880) not valid;
+
+-- Sign-up details are typed by anyone: cut them short instead of refusing the account.
+create or replace function public.on_profile_trim() returns trigger
+language plpgsql set search_path = public as $$
+begin
+  new.full_name := left(new.full_name, 200);
+  new.uid       := left(new.uid, 50);
+  new.semester  := left(new.semester, 50);
+  new.section   := left(new.section, 50);
+  return new;
+end $$;
+revoke all on function public.on_profile_trim() from public, anon, authenticated;
+drop trigger if exists profiles_trim on public.profiles;
+create trigger profiles_trim before insert or update on public.profiles
+  for each row execute function public.on_profile_trim();
+
+-- ---------- 3. project files: size and type -------------------------------------------
+-- Same list as src/lib/uploads.ts (a test compares them).
+update storage.buckets set file_size_limit = 26214400, allowed_mime_types = array[
+  'image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/avif', 'image/svg+xml', 'image/x-icon',
+  'font/woff', 'font/woff2', 'font/ttf', 'font/otf',
+  'audio/mpeg', 'audio/wav', 'audio/ogg', 'video/mp4', 'video/webm',
+  'text/css', 'text/javascript', 'application/json', 'text/plain', 'text/csv', 'text/markdown', 'application/pdf'
+] where id = 'project-assets';
+
+-- ---------- 4. failed-grading queue ---------------------------------------------------
+create table if not exists public.grading_jobs (
+  submission_id uuid primary key references public.submissions(id) on delete cascade,
+  attempts integer not null default 1,
+  error text not null,
+  started_at timestamptz not null default now()
+);
+create index if not exists grading_jobs_started_idx on public.grading_jobs (started_at);
+alter table public.grading_jobs enable row level security;
+drop policy if exists grading_jobs_admin on public.grading_jobs;
+create policy grading_jobs_admin on public.grading_jobs for all
+  using ((select public.is_admin())) with check ((select public.is_admin()));
+revoke all on public.grading_jobs from anon;
+
+-- p_result: 'start' before grading, 'done' after, anything else = why it failed.
+create or replace function public.track_grading(p_submission uuid, p_result text) returns void
+language plpgsql volatile security definer set search_path = public as $$
+begin
+  if p_result = 'done' then
+    delete from public.grading_jobs where submission_id = p_submission;
+  elsif p_result = 'start' then
+    insert into public.grading_jobs as j (submission_id, error)
+    values (p_submission, 'The server stopped before grading finished.')
+    on conflict (submission_id) do update
+      set attempts = j.attempts + 1, error = excluded.error, started_at = now();
+  else
+    update public.grading_jobs set error = left(p_result, 300) where submission_id = p_submission;
+  end if;
+end $$;
+revoke all on function public.track_grading(uuid, text) from public, anon, authenticated;
+grant execute on function public.track_grading(uuid, text) to service_role;
+
+-- A grade saved by hand settles it too.
+create or replace function public.on_evaluation_settles_job() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if coalesce(new.pending_manual, 0) = 0 then
+    delete from public.grading_jobs where submission_id = new.submission_id;
+  end if;
+  return null;
+end $$;
+revoke all on function public.on_evaluation_settles_job() from public, anon, authenticated;
+drop trigger if exists evaluation_settles_job on public.evaluations;
+create trigger evaluation_settles_job after insert or update on public.evaluations
+  for each row execute function public.on_evaluation_settles_job();
+
+insert into public.schema_migrations (version, name) values (3, 'limits_grading_queue_versions')
+on conflict (version) do nothing;
+
+notify pgrst, 'reload schema';
