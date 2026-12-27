@@ -255,6 +255,11 @@ export function juEndSemRubric(title: string | undefined | null): RubricCriterio
   return m[2] === '1' ? juEndSemQ1(JU_END_SEM_Q1[set]) : juEndSemQ2(JU_END_SEM_Q2[set])
 }
 
+/** Projects whose code editor suggests code while typing. Off for all others. */
+export function allowsCodeSuggestions(title: string | undefined | null): boolean {
+  return juEndSemRubric(title) !== null
+}
+
 export function rubricFor(projectType: ProjectType | undefined | null, title?: string | null): RubricCriterion[] {
   // Quizzes are scored per question, not with a rubric.
   if (projectType === 'quiz') return []
