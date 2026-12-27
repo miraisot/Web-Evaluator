@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import Editor, { type OnMount } from '@monaco-editor/react'
-import { configureMonaco, ensureBundledMonaco, installJsxComment } from '../lib/monacoSetup'
+import { configureMonaco, ensureBundledMonaco, installJsxComment, setCodeSuggestions } from '../lib/monacoSetup'
 import { installTypingHelp } from '../lib/typingHelp'
 
 const langForFile = (name: string) => {
@@ -18,7 +18,7 @@ const langForFile = (name: string) => {
 const BUNDLE_WAIT_MS = 15_000
 
 export default function CodeEditor({
-  file, value, onChange, readOnly, onMount, language, contextMenu = true,
+  file, value, onChange, readOnly, onMount, language, contextMenu = true, suggestions = false,
 }: {
   file: string
   value: string
@@ -29,6 +29,8 @@ export default function CodeEditor({
   language?: string
   /** Off in exams: the menu's Paste reads the clipboard without a paste event. */
   contextMenu?: boolean
+  /** Code suggestions while typing. Off unless the project allows them. */
+  suggestions?: boolean
 }) {
   const [ready, setReady] = useState(false)
   useEffect(() => {
@@ -37,6 +39,12 @@ export default function CodeEditor({
     void ensureBundledMonaco().then(() => { if (alive) setReady(true) })
     return () => { alive = false; window.clearTimeout(t) }
   }, [])
+
+  useEffect(() => {
+    if (!suggestions) return
+    setCodeSuggestions(true)
+    return () => setCodeSuggestions(false)
+  }, [suggestions])
 
   const editorRef = useRef<Parameters<OnMount>[0] | null>(null)
   const fileRef = useRef(file)
@@ -98,10 +106,10 @@ export default function CodeEditor({
         matchBrackets: 'always',
         bracketPairColorization: { enabled: true },
         guides: { bracketPairs: 'active', indentation: true },
-        // No code suggestions (exams, practice and assignments). Import paths
-        // are still suggested inside import strings (see monacoSetup.ts).
-        quickSuggestions: { other: false, comments: false, strings: true },
-        wordBasedSuggestions: 'off',
+        // No code suggestions unless the project allows them. Import paths are
+        // always suggested inside import strings (see monacoSetup.ts).
+        quickSuggestions: { other: suggestions, comments: false, strings: true },
+        wordBasedSuggestions: suggestions ? 'currentDocument' : 'off',
         suggestOnTriggerCharacters: true,
         parameterHints: { enabled: false },
         fixedOverflowWidgets: true,

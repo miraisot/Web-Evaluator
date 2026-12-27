@@ -28,7 +28,7 @@ import { startExamTracker, type ExamTracker } from '../lib/examTracker'
 import ExamStartCheck, { type ProctoringSettings } from '../components/ExamStartCheck'
 import ProctoringPanel, { type ProctoringPanelHandle } from '../components/ProctoringPanel'
 import type { Assignment, FileMap, MyAttendance, Project, ProjectAsset, ProjectType } from '../lib/types'
-import { attendanceModeOf, categoryFor } from '../lib/types'
+import { allowsCodeSuggestions, attendanceModeOf, categoryFor } from '../lib/types'
 import AttendanceBadge, { attendanceSentence } from '../components/AttendanceBadge'
 // Bundled reference docs served from inside the app so they work under
 // Safe Exam Browser without widening the URL allow-list.
@@ -1549,6 +1549,7 @@ export default function Solve() {
           <div className="flex-1 min-h-0">
             {active && files[active] != null
               ? <CodeEditor key={editorKey} file={active} value={files[active]} onChange={v => updateFile(active, v)} contextMenu={!isExam}
+                  suggestions={allowsCodeSuggestions(assignment?.project.title)}
                   onMount={(ed, monaco) => { editorRef.current = ed; monacoRef.current = monaco; trackerRef.current?.attachEditor(ed) }} />
               : (
                 <div className="h-full grid place-items-center text-sm text-vs-mute">
