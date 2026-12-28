@@ -1,47 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import type { FileMap, ProjectAsset } from '../lib/types'
 import HtmlConsole, { CONSOLE_MAX, consoleBridge, type ConsoleEntry } from './HtmlConsole'
+import { guardLoops } from '../lib/loopGuard'
 import { ISOLATION_SHIM, REVIEW_SANDBOX, STUDENT_SANDBOX } from '../lib/previewIsolation'
-
-/**
- * The student's own preview iframe shares the page's process (same-origin srcdoc), so a student's
- * accidental infinite loop would freeze the whole exam screen. Insert a counter at the
- * top of every `for / while / do` loop body in inline scripts; past the limit it throws,
- * which ends the loop and shows an error in the exam console instead of hanging.
- */
-const LOOP_LIMIT = 300000
-
-/**
- * alert / confirm / prompt work in the preview, but each one blocks the whole exam
- * screen until it is closed. A loop or timer that keeps opening them would lock the
- * student out, so past this many without a click or key press the next one throws
- * (which ends the loop and shows in the exam console).
- */
-const DIALOG_LIMIT = 10
-const DIALOG_GUARD = `(function(){var n=0,reset=function(e){if(e.isTrusted)n=0};
-['pointerdown','keydown'].forEach(function(t){window.addEventListener(t,reset,true)});
-['alert','confirm','prompt'].forEach(function(k){var o=window[k];window[k]=function(){
-if(++n>${DIALOG_LIMIT})throw new Error('Too many popups in a row - check the loop or timer that calls '+k+'().');
-return o.apply(window,arguments)}})})();`
-
-function guardLoops(doc: string): string {
-  const guard = `<script>window.__lc=0;window.__lg=function(){if(++window.__lc>${LOOP_LIMIT}){window.__lc=0;throw new Error('Infinite loop detected - check your loop condition and its update (i++).')}};${DIALOG_GUARD}<\/script>`
-  const instrumented = doc.replace(
-    /(<script(?![^>]*\bsrc=)[^>]*>)([\s\S]*?)(<\/script>)/gi,
-    (m, open: string, body: string, close: string) => {
-      if (body.includes('__exam_console')) return m
-      const patched = body
-        // for (...) {  /  while (...) {
-        .replace(/\b((?:for|while)\s*\([^()]*(?:\([^()]*\)[^()]*)*\)\s*\{)/g, '$1window.__lg();')
-        // do {
-        .replace(/\b(do\s*\{)/g, '$1window.__lg();')
-      return open + patched + close
-    }
-  )
-  return /<head[^>]*>/i.test(instrumented)
-    ? instrumented.replace(/<head[^>]*>/i, h => h + guard)
-    : guard + instrumented
-}
 
 /**
  * Live preview: builds one page from the file map and shows it in an iframe
@@ -174,6 +135,8 @@ export default function Preview({ files, assets, isolated = false }: {
         show()
         return
       }
+      // The page was left through a link or form (InsidePreview.tsx).
+      if ((e.data as { __previewReload?: boolean } | null)?.__previewReload) { show(); return }
       const d = e.data as { __examConsole?: number; level?: string; text?: unknown } | null
       if (!d || d.__examConsole !== runRef.current) return
       if (d.level === 'clear') {

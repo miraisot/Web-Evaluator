@@ -26,6 +26,13 @@ function friendlySignInError(error: { message: string; status?: number }): strin
   return m
 }
 
+/** Supabase could not send the email: its limit was reached, or the email service refused it. */
+function emailError(message: string): string {
+  return /sending|smtp|rate|limit/i.test(message)
+    ? 'We could not send the email right now. Wait a few minutes and try again, or ask your teacher for help.'
+    : message
+}
+
 /** Rate-limited or server busy / unreachable: worth retrying automatically. */
 function isRetryableSignInError(error: { message: string; status?: number }): boolean {
   const m = error.message || ''
@@ -70,12 +77,12 @@ export default function Login() {
           redirectTo: `${window.location.origin}/reset-password`,
         })
         setResending(false)
-        if (error) setErr(error.message)
+        if (error) setErr(emailError(error.message))
         else setInfo('Reset email resent.')
       } else {
         const { error } = await supabase.auth.resend({ type: 'signup', email: sentTo! })
         setResending(false)
-        if (error) setErr(error.message)
+        if (error) setErr(emailError(error.message))
         else setInfo('Verification email resent.')
       }
     }
@@ -152,11 +159,7 @@ export default function Login() {
       const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), { redirectTo })
       setBusy(false)
       if (error) {
-        // Usually the email limit: Supabase's built-in email sends only a few
-        // an hour until custom SMTP is set up (dashboard → Auth → Emails).
-        setErr(/sending|smtp|rate|limit/i.test(error.message)
-          ? 'We could not send the email right now. Wait a few minutes and try again, or ask your teacher for help.'
-          : error.message)
+        setErr(emailError(error.message))
       } else {
         setSentTo(email)
       }
@@ -186,6 +189,8 @@ export default function Login() {
       } else if (/database error saving new user/i.test(error.message)) {
         // What Supabase answers when an admin has switched new accounts off.
         setErr('New accounts are closed right now. Ask your teacher.')
+      } else if (/error sending/i.test(error.message)) {
+        setErr(emailError(error.message))
       } else setErr(friendlySignInError(error))
       return
     }
