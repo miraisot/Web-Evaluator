@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { repeatEvery } from '../lib/timers'
 import { toast } from '../lib/toast'
+import { setLabel, TITLE_SELECT, type Titled } from '../lib/exams'
 import { supabase } from '../lib/supabase'
 
 // Students who left a locked exam and want back in. Approve lets them in once
@@ -15,10 +16,10 @@ interface RequestRow {
   user_agent: string | null
   other_device_active: boolean
   student: { email: string; full_name: string | null; uid: string | null } | null
-  assignment: { project: { title: string } | null } | null
+  assignment: { project: Titled | null } | null
 }
 
-const SELECT = 'id, requested_at, last_attempt_at, ip, user_agent, other_device_active, student:profiles!exam_reentry_requests_student_id_fkey(email, full_name, uid), assignment:assignments(project:projects(title))'
+const SELECT = 'id, requested_at, last_attempt_at, ip, user_agent, other_device_active, student:profiles!exam_reentry_requests_student_id_fkey(email, full_name, uid), assignment:assignments(project:projects(' + TITLE_SELECT + '))'
 
 const ago = (iso: string) => {
   const s = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 1000))
@@ -75,7 +76,7 @@ export default function ReentryRequests() {
                     {r.student?.uid && <span className="ml-2 text-vs-mute font-mono">UID {r.student.uid}</span>}
                   </div>
                   <div className="text-xs text-vs-mute">
-                    {r.assignment?.project?.title} · asked {ago(r.requested_at)}
+                    {r.assignment?.project?.exam ? setLabel(r.assignment.project.exam.title, r.assignment.project.exam_set) : r.assignment?.project?.title} · asked {ago(r.requested_at)}
                     {r.ip ? ` · IP ${r.ip}` : ''}
                   </div>
                   {r.other_device_active && (

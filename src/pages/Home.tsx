@@ -10,6 +10,7 @@ import BrandLogo from '../components/BrandLogo'
 import { EmptyState, LoadError, SkeletonList } from '../components/ListStates'
 import AttendanceBadge from '../components/AttendanceBadge'
 import { myAttendance } from '../lib/examGate'
+import { setLabel, sittings, type MyQuestion } from '../lib/exams'
 import type { Assignment, MyAttendance, Project } from '../lib/types'
 
 // project is null until the assignment opens: the database hides it so the
@@ -28,6 +29,7 @@ export default function Home() {
   const [loadError, setLoadError] = useState<string | null>(null)
   const [reloadKey, setReloadKey] = useState(0)
   const [filter, setFilter] = usePageState<Filter>('home.filter', 'new')
+  const [mine, setMine] = usePageState<MyQuestion[]>('home.exams', [])
   const [attendance, setAttendance] = usePageState<Map<string, MyAttendance>>('home.attendance', new Map())
 
   useEffect(() => {
@@ -66,7 +68,8 @@ export default function Home() {
 
       // Asked for together, not one after the other. Attendance is for exams
       // that take it during the exam (empty before that migration).
-      const [s, open, att] = await Promise.all([mySubmissions, stillOpen, myAttendance()])
+      // The third says which assignments are the questions of one exam.
+      const [s, open, exams, att] = await Promise.all([mySubmissions, stillOpen, withRetry(() => supabase.rpc('my_exam_questions')), myAttendance()])
 
       // Closed windows stay visible only if this person submitted them.
       const haveIds = new Set((open as unknown as Row[]).map(r => r.id))
@@ -86,6 +89,7 @@ export default function Home() {
       const a = [...(open as unknown as Row[]), ...closed].sort((x, y) => Number(isOpen(y)) - Number(isOpen(x))
         || new Date(y.starts_at).getTime() - new Date(x.starts_at).getTime() || (x.id < y.id ? -1 : 1))
       setRows(a)
+      setMine((exams as MyQuestion[] | null) ?? [])
       setAttendance(att)
       const map: Record<string, string> = {}
       for (const row of (s as { assignment_id: string; submitted_at: string }[] | null) || []) {
@@ -105,31 +109,36 @@ export default function Home() {
 
   // Hide assignments whose window closed, unless the student already submitted —
   // keep those visible so they can still see what they turned in.
-  const visibleRows = rows.filter(r => {
-    const end = new Date(r.ends_at).getTime()
-    if (now <= end) return true
-    return Boolean(submittedAt[r.id])
-  })
+  // An exam with several questions is one entry.
+  const visible = sittings(rows, mine).filter(s => now <= new Date(s.rows[0].ends_at).getTime() || s.rows.some(r => submittedAt[r.id]))
+  /** When the last question was handed in; null while one is missing and there is still time. */
+  const handedIn = (s: typeof visible[number]): string | null => {
+    const at = s.rows.map(r => submittedAt[r.id]).filter(Boolean).sort()
+    return at.length === s.rows.length || (at.length && now > new Date(s.rows[0].ends_at).getTime()) ? at[at.length - 1] : null
+  }
 
   // "New" = still open and not yet submitted. Everything else that's in the
   // visible set is either submitted or upcoming; the Submitted tab is the
   // obvious counterpart, All shows both plus upcoming.
   const counts = useMemo(() => {
     let nNew = 0, nSub = 0
-    for (const r of visibleRows) {
-      if (submittedAt[r.id]) nSub++
+    for (const s of visible) {
+      const r = s.rows[0]
+      if (handedIn(s)) nSub++
       else {
         const start = new Date(r.starts_at).getTime()
         const end = new Date(r.ends_at).getTime()
         if (now >= start && now <= end) nNew++
       }
     }
-    return { all: visibleRows.length, new: nNew, submitted: nSub }
-  }, [visibleRows, submittedAt, now])
+    return { all: visible.length, new: nNew, submitted: nSub }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visible, submittedAt, now])
 
-  const filteredRows = visibleRows.filter(r => {
+  const shown = visible.filter(s => {
     if (filter === 'all') return true
-    const submitted = Boolean(submittedAt[r.id])
+    const r = s.rows[0]
+    const submitted = Boolean(handedIn(s))
     if (filter === 'submitted') return submitted
     const start = new Date(r.starts_at).getTime()
     const end = new Date(r.ends_at).getTime()
@@ -167,7 +176,7 @@ export default function Home() {
         </div>
         {loading ? <SkeletonList /> :
           loadError ? <LoadError what="your assignments" message={loadError} onRetry={() => setReloadKey(k => k + 1)} /> :
-          filteredRows.length === 0 ? (
+          shown.length === 0 ? (
             filter === 'submitted' ? (
               <EmptyState title="Nothing submitted yet">
                 <p>Work you submit is listed here, with your marks once they are released.</p>
@@ -184,25 +193,28 @@ export default function Home() {
             )
           ) :
           <ul className="space-y-3 fade-in">
-            {filteredRows.map(r => {
+            {shown.map(s => {
+              // The questions of an exam share their times and rules.
+              const r = s.rows.find(x => !submittedAt[x.id]) ?? s.rows[0]
               const start = new Date(r.starts_at).getTime()
               const end = new Date(r.ends_at).getTime()
               const open = now >= start && now <= end
               const upcoming = now < start
-              const submitted = submittedAt[r.id]
+              const submitted = handedIn(s)
               return (
-                <li key={r.id} className="card">
+                <li key={s.key} className="card">
                   <div className="flex items-start justify-between gap-4">
                     <div>
                       <div className="font-medium flex flex-wrap items-center gap-2">
-                        {r.project?.title ?? <span className="text-vs-mute">
+                        {(s.exam ? setLabel(s.exam.title, s.exam.set) : r.project?.title) ?? <span className="text-vs-mute">
                           {upcoming ? 'Exam — details shown when it opens' : 'Exam — open it to see the problem'}
                         </span>}
                         {r.seb_config_id && (
                           <span className="text-[10px] px-1.5 py-0.5 rounded uppercase tracking-wide bg-warn/15 text-warn"
                             title="Open this exam with the .seb file from your invigilator">Safe Exam Browser</span>
                         )}
-                        {r.project?.project_type === 'quiz' && (
+                        {s.rows.length > 1 && <span className="text-xs font-normal text-vs-mute">{s.rows.length} questions</span>}
+                        {s.rows.length === 1 && r.project?.project_type === 'quiz' && (
                           <span className="text-[10px] px-1.5 py-0.5 rounded uppercase tracking-wide bg-quiz/15 text-quiz">Quiz</span>
                         )}
                       </div>
@@ -219,7 +231,7 @@ export default function Home() {
                       )}
                     </div>
                     <div className="shrink-0">
-                      {submitted && r.results_released === true
+                      {submitted && s.rows.some(x => x.results_released === true)
                         ? <Link className="btn" to={`/results/${r.id}`}>View result</Link>
                         : submitted
                         ? <span className="inline-block px-3 py-1.5 rounded border border-ok/50 bg-ok/10 text-ok text-sm">Submitted</span>

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type SetStateAction } from 'react'
 import { Link, useParams, useNavigate } from 'react-router-dom'
 import { toast } from '../lib/toast'
 import Dialog from '../components/Dialog'
@@ -25,9 +25,15 @@ import ExamStartCheck, { type ProctoringSettings } from '../components/ExamStart
 import ProctoringPanel, { type ProctoringPanelHandle } from '../components/ProctoringPanel'
 import type { Assignment, FileMap, MyAttendance, Project, ProjectAsset, ProjectType } from '../lib/types'
 import { allowsCodeSuggestions, attendanceModeOf, isExamTest } from '../lib/types'
+import { setLabel, type MyQuestion } from '../lib/exams'
 import AttendanceBadge, { attendanceSentence } from '../components/AttendanceBadge'
 
 type AssignmentRow = Assignment & { project: Project }
+/** What the student has written for one question. */
+interface Work { files: FileMap; folders: string[] } // folders: empty ones they made
+/** One question of the exam. A test outside an exam has exactly one. */
+interface Part { a: AssignmentRow; assets: ProjectAsset[]; starter: FileMap }
+type Draft = Work & { updated_at: string }
 
 // How often unsent changes go to the server. Each change is saved on this
 // computer at once; this only paces the server copy (fewer requests at scale).
@@ -38,17 +44,73 @@ const SERVER_AUTOSAVE_MS = 30_000
 function draftKey(id: string, studentId: string) { return `web-eval:draft:${id}:${studentId}` }
 // Key used before it included the student.
 function oldDraftKey(id: string) { return `web-eval:draft:${id}` }
+// The question that was open, for a reload.
+const questionKey = (id: string) => `web-eval:question:${id}`
+
+const sameFiles = (a: FileMap, b: FileMap) => {
+  const names = Object.keys(a)
+  return names.length === Object.keys(b).length && names.every(n => a[n] === b[n])
+}
+
+function starterOf(project: Project): FileMap {
+  const type: ProjectType = project.project_type || 'html'
+  // Quizzes have no files: `files` holds the answers, keyed by question id.
+  if (type === 'quiz') return {}
+  // If the project ships its own starter files, use them AS-IS. Only
+  // fall back to the built-in default scaffold when there are none —
+  // otherwise we'd end up with duplicate roots (e.g. /App.jsx AND
+  // /src/App.jsx) which confuses Sandpack's entry resolution.
+  const own = project.starter_files || {}
+  return Object.keys(own).length === 0 ? defaultCodeFiles(type) : type === 'html' ? withAllThree(own) : own
+}
+
+/**
+ * Where the student goes on: whichever draft is newer — the server-side draft
+ * (survives browser/device changes) or the local one (survives transient
+ * network loss between autosaves). `unsent`: the server doesn't have it yet.
+ */
+function startWork(row: AssignmentRow, starter: FileMap, server: Draft | undefined, studentId: string): Work & { unsent: boolean } {
+  let local: (Work & { at?: string }) | null = null
+  try {
+    // The old key doesn't say whose work it is; for an assignment sent to
+    // one student it can only be theirs.
+    const raw = localStorage.getItem(draftKey(row.id, studentId))
+      ?? (row.is_public ? null : localStorage.getItem(oldDraftKey(row.id)))
+    const parsed = raw ? JSON.parse(raw) : null
+    if (parsed?.files) local = { files: parsed.files, folders: parsed.folders || [], at: parsed.at }
+    else if (parsed) local = { files: parsed as FileMap, folders: [] }
+  } catch { /* unreadable: the server's copy */ }
+  const useLocal = local && (!server || (!!local.at && new Date(local.at) > new Date(server.updated_at)))
+  const { files, folders } = (useLocal ? local : server) ?? { files: starter, folders: [] }
+  return {
+    files, folders,
+    unsent: Boolean(useLocal && (!server
+      || JSON.stringify(server.files) !== JSON.stringify(files)
+      || JSON.stringify(server.folders) !== JSON.stringify(folders))),
+  }
+}
+
+/** The invigilator's answer for all questions of the exam: the worst one counts. */
+async function admission(ids: string[]): Promise<string | null> {
+  const all = await Promise.all(ids.map(requestAdmission))
+  return all.includes(null) ? null : all.find(s => s === 'absent') ?? all.find(s => s === 'waiting') ?? all[0]
+}
 
 export default function Solve() {
   const { assignmentId } = useParams()
   const nav = useNavigate()
   const { profile } = useAuth()
 
+  // The first question. Its times and rules are those of the whole exam, and
+  // its assignment is the one the address, the Safe Exam Browser session, the
+  // camera and the attendance badge use.
   const [assignment, setAssignment] = useState<AssignmentRow | null>(null)
-  const [assets, setAssets] = useState<ProjectAsset[]>([])
-  const [files, setFiles] = useState<FileMap>(() => defaultCodeFiles('html'))
-  const [folders, setFolders] = useState<string[]>([])  // empty folders the student made
-  const [run, setRun] = useState<CodeRun | null>(null)
+  const [exam, setExam] = useState<{ title: string; set: string } | null>(null)
+  const [parts, setParts] = useState<Part[]>([])
+  const [work, setWork] = useState<Record<string, Work>>({}) // by assignment
+  const [current, setCurrent] = useState('')
+  const [runs, setRuns] = useState<Record<string, CodeRun | null>>({})
+  const partIds = useRef<string[]>(assignmentId ? [assignmentId] : [])
   const [loading, setLoading] = useState(true)
   const [err, setErr] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
@@ -97,23 +159,21 @@ export default function Solve() {
   const [saveStatus, setSaveStatus] = useState<'idle' | 'pending' | 'saving' | 'saved' | 'offline' | 'refused' | 'signedout'>('idle')
   const [lastSavedAt, setLastSavedAt] = useState<Date | null>(null)
 
-  // Keep latest files/profile for the auto-submit timer without re-arming it.
-  const filesRef = useRef(files)
-  useEffect(() => { filesRef.current = files }, [files])
-  const foldersRef = useRef(folders)
-  useEffect(() => { foldersRef.current = folders }, [folders])
+  // The latest work, for the auto-submit timer without re-arming it.
+  const workRef = useRef(work)
+  workRef.current = work
   const didSubmitRef = useRef(false)
   const warnedRef = useRef(false)
   const [warnLast60, setWarnLast60] = useState(false)
   const [hurry, setHurry] = useState<null | 'soon' | 'last'>(null) // colour of the clock
-  // Autosave bookkeeping — "dirty" means we have unsaved local edits.
-  const dirtyRef = useRef(false)
+  // Autosave bookkeeping — "dirty" are the questions with unsaved local edits.
+  const dirtyRef = useRef(new Set<string>())
   const inFlightRef = useRef(false)
   // Sends the current draft to the server now (set by the autosave effect).
   const saveNowRef = useRef<(() => void) | null>(null)
   // When the draft was last sent (kept across effect re-runs so they never delay it).
   const lastSentAtRef = useRef(Date.now())
-  const skipNextChangeRef = useRef(false) // suppress the first save after initial load
+  const keptRef = useRef<Record<string, Work>>({}) // what this computer and the server know already
 
   // Requests from this page carry this part's own exam token (or none until
   // its session opens) — never one left over from another part. Declared
@@ -127,7 +187,7 @@ export default function Solve() {
   useEffect(() => {
     (async () => {
       if (!assignmentId || !profile) return
-      const [data, existing] = await Promise.all([
+      const [data, existing, mine] = await Promise.all([
         withRetry(() => supabase
           .from('assignments')
           .select('*, project:projects(*)')
@@ -139,6 +199,8 @@ export default function Solve() {
           .eq('assignment_id', assignmentId)
           .eq('student_id', profile!.id)
           .maybeSingle()),
+        // The questions of the same exam; nothing for a test outside one.
+        withRetry(() => supabase.rpc('my_exam_questions', { p_assignment: assignmentId })),
       ])
       if (!data) { setErr('Assignment not found or not visible'); setLoading(false); return }
       // The database hides the project until starts_at, and — for exams that
@@ -151,41 +213,48 @@ export default function Solve() {
         return
       }
 
+      const group = (mine as MyQuestion[] | null) ?? []
+      if (group.length) setExam({ title: group[0].exam_title, set: group[0].exam_set })
+      let ids = group.length > 1 ? group.map(g => g.assignment_id) : [row.id]
+      const readAll = async () => {
+        const all = await withRetry(() => supabase.from('assignments').select('*, project:projects(*)').in('id', ids)) as unknown as AssignmentRow[]
+        return ids.map(id => all.find(r => r.id === id)).filter(r => !!r)
+      }
+      let handedIn = existing ? [{ assignment_id: row.id, submitted_at: (existing as { submitted_at: string }).submitted_at }] : []
+      if (ids.length > 1) {
+        handedIn = await withRetry(() => supabase.from('submissions').select('assignment_id, submitted_at')
+          .in('assignment_id', ids).eq('student_id', profile!.id)) as typeof handedIn
+      }
+
       // Block if the student has already submitted this assignment.
-      if (existing) {
+      ids = ids.filter(id => !handedIn.some(s => s.assignment_id === id))
+      if (!ids.length) {
         setAssignment(row)
         if (attendanceModeOf(row) === 'during') {
           void myAttendance(row.id).then(m => setMyAtt(m.get(row.id) ?? null))
         }
-        setAlreadySubmittedAt((existing as { submitted_at: string }).submitted_at)
+        setAlreadySubmittedAt(handedIn.map(s => s.submitted_at).sort().pop()!)
         setLoading(false)
         return
       }
+      // One address for the exam, whichever question was opened.
+      if (ids[0] !== row.id) { nav(`/solve/${ids[0]}`, { replace: true }); return }
+      partIds.current = ids
 
       const windowOpen = Date.now() >= startsMs && Date.now() <= new Date(row.ends_at).getTime()
       // Attendance during the exam: never blocks. Records that the student
       // opened it (shown on the invigilator's sheet) and reads their mark.
       if (attendanceModeOf(row) === 'during' && windowOpen) {
-        void attendanceCheckin(row.id).then(s => { if (s) setMyAtt(s) })
+        for (const id of ids) void attendanceCheckin(id).then(s => { if (s && id === row.id) setMyAtt(s) })
       }
       // Invigilator admission: the exam stays hidden until the student is
       // marked Present on the attendance sheet (checked by the database too).
       if (attendanceModeOf(row) === 'before' && windowOpen) {
-        const st = await requestAdmission(row.id)
+        const st = await admission(ids)
         if (st === 'waiting' || st === 'absent') {
           setGateError(st === 'absent' ? 'marked_absent' : 'awaiting_admission'); setLoading(false); return
         }
         if (st === null) { setGateError('error'); setLoading(false); return }
-        if (st === 'present' && !row.project && !row.seb_config_id) {
-          // Re-read now that admission unlocks the problem.
-          const { data: again, error: againErr } = await supabase
-            .from('assignments')
-            .select('*, project:projects(*)')
-            .eq('id', assignmentId)
-            .maybeSingle()
-          if (againErr) { setErr(againErr.message); setLoading(false); return }
-          if (again) row = again as unknown as AssignmentRow
-        }
       }
       const sebExamOpen = Boolean(row.seb_config_id) && windowOpen
       if (sebExamOpen) {
@@ -195,17 +264,12 @@ export default function Solve() {
           setGateError(gate.reason); setLoading(false); return
         }
         setExamSessionOpen(gate.required)
-        // Re-read now that the session header unlocks the problem.
-        const { data: again, error: againErr } = await supabase
-          .from('assignments')
-          .select('*, project:projects(*)')
-          .eq('id', assignmentId)
-          .maybeSingle()
-        if (againErr) { setErr(againErr.message); setLoading(false); return }
-        if (again) row = again as unknown as AssignmentRow
       }
-      if (!row.project) { setErr('Assignment not found or not visible'); setLoading(false); return }
-      setAssignment(row)
+      // Read again now that the admission or the session unlocks the problem,
+      // and for the other questions of the exam.
+      const rows = ids.length > 1 || sebExamOpen || !row.project ? await readAll() : [row]
+      if (rows.length < ids.length || rows.some(r => !r.project)) { setErr('Assignment not found or not visible'); setLoading(false); return }
+      row = rows[0]
       // Together, now that the exam is unlocked. If the saved work can't be
       // read this throws. Never go on without it: the page would open empty
       // and the next autosave would replace the saved work.
@@ -215,92 +279,41 @@ export default function Solve() {
         withRetry(() => supabase
           .from('project_assets')
           .select('*')
-          .eq('project_id', row.project_id)),
+          .in('project_id', rows.map(r => r.project_id))),
         withRetry(() => supabase
           .from('submission_drafts')
-          .select('files, folders, updated_at')
-          .eq('assignment_id', assignmentId)
-          .eq('student_id', profile!.id)
-          .maybeSingle()),
+          .select('assignment_id, files, folders, updated_at')
+          .in('assignment_id', ids)
+          .eq('student_id', profile!.id)),
       ])
       {
         const v = ps as { enabled?: boolean; snapshot_interval_s?: number } | null
         setProctoring({ enabled: Boolean(v?.enabled), snapshotIntervalS: v?.snapshot_interval_s ?? 60 })
       }
 
-      setAssets((a as ProjectAsset[]) || [])
-
-      // Resolve starting content: prefer whichever draft is newer — the
-      // server-side draft (survives browser/device changes) or the local
-      // one (survives transient network loss between autosaves).
-      const type: ProjectType = row.project.project_type || 'html'
-      // If the project ships its own starter files, use them AS-IS. Only
-      // fall back to the built-in default scaffold when there are none —
-      // otherwise we'd end up with duplicate roots (e.g. /App.jsx AND
-      // /src/App.jsx) which confuses Sandpack's entry resolution.
-      const projectStarter = row.project.starter_files || {}
-      // Quizzes have no files: `files` holds the answers, keyed by question id.
-      const starter = type === 'quiz'
-        ? {}
-        : Object.keys(projectStarter).length === 0
-        ? defaultCodeFiles(type)
-        : type === 'html' ? withAllThree(projectStarter) : projectStarter
-      let serverDraft: { files: FileMap; folders: string[]; updated_at: string } | null = null
-      {
-        if (d) {
-          serverDraft = {
-            files: (d as { files: FileMap }).files || {},
-            folders: ((d as { folders?: string[] }).folders) || [],
-            updated_at: (d as { updated_at: string }).updated_at,
-          }
-        }
-      }
-
-      let localDraft: { files: FileMap; folders: string[]; at?: string } | null = null
-      try {
-        // The old key doesn't say whose work it is; for an assignment sent to
-        // one student it can only be theirs.
-        const raw = localStorage.getItem(draftKey(assignmentId, profile!.id))
-          ?? (row.is_public ? null : localStorage.getItem(oldDraftKey(assignmentId)))
-        if (raw) {
-          const parsed = JSON.parse(raw)
-          if (parsed && parsed.files) localDraft = { files: parsed.files, folders: parsed.folders || [], at: parsed.at }
-          else if (parsed) localDraft = { files: parsed as FileMap, folders: [] }
-        }
-      } catch {}
-
-      let use: { files: FileMap; folders: string[] } | null = null
-      if (serverDraft && localDraft?.at) {
-        use = new Date(localDraft.at) > new Date(serverDraft.updated_at)
-          ? { files: localDraft.files, folders: localDraft.folders }
-          : { files: serverDraft.files, folders: serverDraft.folders }
-      } else if (serverDraft) {
-        use = { files: serverDraft.files, folders: serverDraft.folders }
-      } else if (localDraft) {
-        use = { files: localDraft.files, folders: localDraft.folders }
-      }
-      // Work restored from this computer that the server doesn't have yet
-      // (e.g. saved while the server refused it): send it right away instead
-      // of waiting for the student's next keystroke.
-      const localOnly = Boolean(use && localDraft && use.files === localDraft.files && (
-        !serverDraft ||
-        JSON.stringify(serverDraft.files) !== JSON.stringify(localDraft.files) ||
-        JSON.stringify(serverDraft.folders || []) !== JSON.stringify(localDraft.folders || [])
-      ))
-
-      const initialFiles = use ? use.files : starter
-      setFiles(initialFiles)
-      if (use) setFolders(use.folders)
-      if (serverDraft) {
-        setLastSavedAt(new Date(serverDraft.updated_at))
+      const drafts = (d ?? []) as (Draft & { assignment_id: string })[]
+      const initial: Record<string, Work> = {}
+      const kept: Record<string, Work> = {}
+      setAssignment(row)
+      setParts(rows.map(r => {
+        const starter = starterOf(r.project)
+        const { unsent, ...mineNow } = startWork(r, starter, drafts.find(x => x.assignment_id === r.id), profile!.id)
+        initial[r.id] = mineNow
+        // Work restored from this computer that the server doesn't have yet
+        // (e.g. saved while the server refused it): send it right away instead
+        // of waiting for the student's next keystroke.
+        if (unsent) lastSentAtRef.current = 0
+        else kept[r.id] = mineNow
+        return { a: r, starter, assets: ((a ?? []) as ProjectAsset[]).filter(x => x.project_id === r.project_id) }
+      }))
+      keptRef.current = kept
+      setWork(initial)
+      let open: string | null = null
+      try { open = sessionStorage.getItem(questionKey(row.id)) } catch { /* start with the first */ }
+      setCurrent(open && ids.includes(open) ? open : row.id)
+      if (drafts.length) {
+        setLastSavedAt(new Date(drafts.map(x => x.updated_at).sort().pop()!))
         setSaveStatus('saved')
-      }
-      if (localOnly) {
-        // Let the initial setFiles mark it dirty, and send it at the next check.
-        lastSentAtRef.current = 0
-      } else {
-        // The initial setFiles above would otherwise mark the draft dirty; skip.
-        skipNextChangeRef.current = true
       }
       setLoading(false)
     })().catch(e => {
@@ -310,25 +323,25 @@ export default function Solve() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [assignmentId, profile?.id])
 
-  // Persist draft locally (fast, synchronous safety net) and mark dirty for
-  // the server-side autosave below. The `at` timestamp lets the next load
+  // Persist drafts locally (fast, synchronous safety net) and mark them dirty
+  // for the server-side autosave below. The `at` timestamp lets the next load
   // compare freshness against the server copy.
   useEffect(() => {
-    // Only once the exam really loaded: on an error / gate screen `files` is
-    // the empty default, and saving it would make an empty local draft that
-    // looks newer than the student's real work on the server.
-    if (!assignmentId || !profile || loading || !assignment || gateError || err || alreadySubmittedAt) return
-    try {
-      localStorage.setItem(
-        draftKey(assignmentId, profile.id),
-        JSON.stringify({ files, folders, at: new Date().toISOString() }),
-      )
-      if (!assignment.is_public) localStorage.removeItem(oldDraftKey(assignmentId))
-    } catch {}
-    if (skipNextChangeRef.current) { skipNextChangeRef.current = false; return }
-    dirtyRef.current = true
+    // Only once the exam really loaded: on an error / gate screen there is no
+    // work yet, and saving nothing would look newer than the real work.
+    if (!profile || loading || !assignment || gateError || err || alreadySubmittedAt) return
+    const changed = Object.keys(work).filter(id => work[id] !== keptRef.current[id])
+    keptRef.current = work
+    if (!changed.length) return
+    for (const id of changed) {
+      dirtyRef.current.add(id)
+      try {
+        localStorage.setItem(draftKey(id, profile.id), JSON.stringify({ ...work[id], at: new Date().toISOString() }))
+        if (!assignment.is_public) localStorage.removeItem(oldDraftKey(id))
+      } catch { /* storage full or off: the server copy remains */ }
+    }
     setSaveStatus(s => (s === 'offline' || s === 'refused' || s === 'saving' ? s : 'pending'))
-  }, [files, folders, assignmentId, profile, loading, assignment, gateError, err, alreadySubmittedAt])
+  }, [work, profile, loading, assignment, gateError, err, alreadySubmittedAt])
 
   // Server-side autosave: every 30 s if dirty and not already in flight, upsert
   // the current snapshot (every 5 s in the last 2 minutes before ends_at).
@@ -350,27 +363,28 @@ export default function Solve() {
     let loginDead = false
 
     async function flush() {
-      if (loginDead || !dirtyRef.current || inFlightRef.current) return
+      if (loginDead || !dirtyRef.current.size || inFlightRef.current) return
       inFlightRef.current = true
-      dirtyRef.current = false
+      const ids = [...dirtyRef.current]
+      dirtyRef.current.clear()
       lastSentAtRef.current = Date.now()
       setSaveStatus('saving')
-      const payload = {
-        assignment_id: assignmentId,
+      const rows = ids.map(id => ({
+        assignment_id: id,
         student_id: profile!.id,
-        files: filesRef.current,
-        folders: foldersRef.current,
+        files: workRef.current[id].files,
+        folders: workRef.current[id].folders,
         updated_at: new Date().toISOString(),
-      }
+      }))
       const { error } = await supabase
         .from('submission_drafts')
-        .upsert(payload, { onConflict: 'assignment_id,student_id' })
+        .upsert(rows.length === 1 ? rows[0] : rows, { onConflict: 'assignment_id,student_id' })
       inFlightRef.current = false
       if (cancelled) return
       if (error) {
         // Keep dirty so we retry; show "offline" so the student knows the
         // local save is still happening even if the server didn't take it.
-        dirtyRef.current = true
+        ids.forEach(id => dirtyRef.current.add(id))
         // An expired login (401 / JWT expired): renew it and retry within a
         // few seconds. If it can't be renewed, say so instead of "Offline".
         if (isAuthError(error)) {
@@ -396,7 +410,7 @@ export default function Solve() {
       } else {
         failures = 0
         setLastSavedAt(new Date())
-        setSaveStatus(dirtyRef.current ? 'pending' : 'saved')
+        setSaveStatus(dirtyRef.current.size ? 'pending' : 'saved')
       }
     }
 
@@ -458,7 +472,7 @@ export default function Solve() {
     if ((gateError !== 'awaiting_admission' && gateError !== 'marked_absent') || !assignmentId) return
     let stopped = false
     const check = async () => {
-      const st = await requestAdmission(assignmentId)
+      const st = await admission(partIds.current)
       if (st === null) return false // request failed: back off
       if (stopped) return
       if (st === 'present') {
@@ -498,7 +512,8 @@ export default function Solve() {
   // Exam rules (integrity notice, blocked outside pastes, away warning, no
   // right-click menu, full screen) apply to exams, not to homework: see
   // isExamTest. Activity is still logged for every assignment.
-  const isExam = Boolean(assignment) && isExamTest(assignment!, assignment!.project)
+  const isExam = Boolean(assignment) && (parts.length
+    ? parts.some(p => isExamTest(p.a, p.a.project)) : isExamTest(assignment!, assignment!.project))
   const requiresStartCheck = isExam || Boolean(proctoring?.enabled)
   // The integrity notice (and camera check) must be passed before the exam shows.
   const needsStartCheck = Boolean(assignment) && !loading && !gateError && !err && !alreadySubmittedAt
@@ -507,10 +522,10 @@ export default function Solve() {
     && !autoSubmitted && remaining !== 'Time up' && (startDone || !requiresStartCheck)
   useEffect(() => {
     if (!trackingOn || !assignment) return
-    const problem = [
-      assignment.project.description || '',
-      ...normalizeQuiz(assignment.project.quiz).questions.flatMap(q => [q.prompt, ...q.options.map(o => o.text)]),
-    ].join('\n')
+    const problem = parts.flatMap(({ a: { project } }) => [
+      project.description || '',
+      ...normalizeQuiz(project.quiz).questions.flatMap(q => [q.prompt, ...q.options.map(o => o.text)]),
+    ]).join('\n')
     const tracker = startExamTracker({
       assignmentId: assignment.id,
       studentId: profile?.id,
@@ -528,7 +543,9 @@ export default function Solve() {
     trackerRef.current = tracker
     if (editorRef.current) tracker.attachEditor(editorRef.current)
     return () => { tracker.stop(); trackerRef.current = null }
-  }, [trackingOn, assignment, isExam, profile?.id])
+  }, [trackingOn, assignment, parts, isExam, profile?.id])
+  // What is typed and pasted belongs to the question on the screen.
+  useEffect(() => { if (trackingOn && current) trackerRef.current?.setQuestion(current) }, [trackingOn, current, parts])
 
   // Exams run in full screen. Outside it the exam is covered and nothing can be
   // typed, while the clock goes on. Safe Exam Browser fills the screen by itself.
@@ -561,11 +578,38 @@ export default function Solve() {
   useEffect(() => { if (autoSubmitted) leaveFullScreen() }, [autoSubmitted])
   useEffect(() => () => leaveFullScreen(), [])
 
-  const runCode = () => { if (!locked) setRun(last => nextRun(last, filesRef.current)) }
+  const part = parts.find(p => p.a.id === current) ?? parts[0]
+  const runCode = () => {
+    if (!locked && part) setRuns(r => ({ ...r, [part.a.id]: nextRun(r[part.a.id] ?? null, workRef.current[part.a.id].files) }))
+  }
+  function openQuestion(id: string) {
+    if (locked || id === current) return
+    saveNowRef.current?.()
+    setCurrent(id)
+    try { sessionStorage.setItem(questionKey(parts[0].a.id), id) } catch { /* a reload opens the first question */ }
+  }
+  // Bound to the question: a late change of an editor that is closing can't
+  // end up in the next one.
+  const change = <K extends keyof Work>(id: string, what: K) => (next: SetStateAction<Work[K]>) => setWork(w => {
+    const old = w[id][what]
+    const value = typeof next === 'function' ? (next as (v: Work[K]) => Work[K])(old) : next
+    if (value === old || (what === 'files' && sameFiles(value as FileMap, old as FileMap))) return w
+    return { ...w, [id]: { ...w[id], [what]: value } }
+  })
+  /** Nothing of the student's own in it yet. */
+  const untouched = ({ a, starter }: Part) => {
+    const files = work[a.id]?.files ?? {}
+    return a.project.project_type === 'quiz'
+      ? !normalizeQuiz(a.project.quiz).questions.some(q => isAnswered(q, files)) : sameFiles(files, starter)
+  }
+  const empty = useMemo(() => new Set(parts.length > 1 ? parts.filter(untouched).map(p => p.a.id) : []),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [parts, work])
+  const title = exam ? setLabel(exam.title, exam.set) : assignment?.project?.title ?? 'this exam'
 
   // Live countdown to ends_at — also fires auto-submit when it hits 0.
   useEffect(() => {
-    if (!assignment || !profile) return
+    if (!assignment || !profile || !parts.length) return
     const end = new Date(assignment.ends_at).getTime()
     // Only auto-submit if the page was opened BEFORE the deadline.
     // Reopening a closed assignment shouldn't trigger a (doomed) insert.
@@ -597,80 +641,92 @@ export default function Solve() {
     tick()
     const t = setInterval(tick, 1000)
     return () => clearInterval(t)
+    // With `parts`: autoSubmit hands in the questions it knew when this ran.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [assignment, profile])
+  }, [assignment, parts, profile])
 
   // Quizzes: choice questions are scored by the database on insert. Paragraph
   // answers are scored by Gemini; start that in the background so the student
   // isn't kept waiting. If it fails (rate limit, offline), the answers stay
   // "to review" and faculty can run AI grading or grade by hand.
-  function aiGradeQuizInBackground(submissionId: string | undefined, answers: FileMap) {
-    if (!submissionId || assignment?.project.project_type !== 'quiz') return
-    const hasParagraph = normalizeQuiz(assignment.project.quiz).questions
-      .some(q => q.type === 'paragraph' && isAnswered(q, answers))
-    if (!hasParagraph) return
-    gradeSubmission({ submissionId }).catch(e => {
-      // eslint-disable-next-line no-console
-      console.warn('[quiz ai-grade] skipped:', (e as Error).message)
-    })
+  function aiGradeQuizInBackground(sent: Map<string, string>) {
+    for (const { a } of parts) {
+      const submissionId = sent.get(a.id)
+      if (!submissionId || a.project.project_type !== 'quiz') continue
+      const hasParagraph = normalizeQuiz(a.project.quiz).questions
+        .some(q => q.type === 'paragraph' && isAnswered(q, workRef.current[a.id].files))
+      if (!hasParagraph) continue
+      gradeSubmission({ submissionId }).catch(e => {
+        // eslint-disable-next-line no-console
+        console.warn('[quiz ai-grade] skipped:', (e as Error).message)
+      })
+    }
   }
 
-  // Sends the submission once, however often it is called: the database keeps
-  // one per student and assignment. "Already there" (23505) means an earlier
-  // try did arrive and only its answer got lost, so that is a success.
-  async function sendSubmission(answers: FileMap) {
-    const { data, error } = await supabase
-      .from('submissions')
-      .insert({ assignment_id: assignment!.id, student_id: profile!.id, files: answers })
-      .select('id')
-      .single()
-    if (error?.code !== '23505') return { id: (data as { id?: string } | null)?.id, error }
-    const { data: first } = await supabase.from('submissions').select('id')
-      .eq('assignment_id', assignment!.id).eq('student_id', profile!.id).maybeSingle()
-    return { id: (first as { id?: string } | null)?.id, error: null }
+  // Sends all questions in one request: the database takes all or none. Once,
+  // however often it is called: it keeps one per student and assignment.
+  // "Already there" (23505) means an earlier try did arrive and only its
+  // answer got lost, so that is a success; the others are then sent singly.
+  async function sendSubmission() {
+    const ids = parts.map(p => p.a.id)
+    const rows = ids.map(id => ({ assignment_id: id, student_id: profile!.id, files: workRef.current[id].files }))
+    const insert = (list: typeof rows) => supabase.from('submissions').insert(list.length === 1 ? list[0] : list).select('id, assignment_id')
+    let { data, error } = await insert(rows)
+    if (error?.code === '23505') {
+      error = null
+      if (rows.length > 1) for (const row of rows) {
+        const one = await insert([row])
+        if (one.error && one.error.code !== '23505') error = one.error
+      }
+      ;({ data } = await supabase.from('submissions').select('id, assignment_id').in('assignment_id', ids).eq('student_id', profile!.id))
+    }
+    return { sent: new Map((data ?? []).map(d => [d.assignment_id as string, d.id as string])), error }
+  }
+
+  /** Handed in: the drafts are no longer needed. */
+  async function forgetDrafts() {
+    const ids = parts.map(p => p.a.id)
+    try {
+      ids.forEach(id => localStorage.removeItem(draftKey(id, profile!.id)))
+      sessionStorage.removeItem(questionKey(ids[0]))
+    } catch { /* storage off */ }
+    await supabase.from('submission_drafts').delete().in('assignment_id', ids).eq('student_id', profile!.id)
   }
 
   async function autoSubmit() {
     if (!assignment || !profile) return
-    const answers = filesRef.current
     // Send pending events first (the server refuses them after submitting);
     // the camera is only turned off once the submission is in.
     try { proctorRef.current?.endAlerts(); await trackerRef.current?.flushNow() } catch { /* never block the auto-submit */ }
     // The whole class submits in the same second, so try again on a busy server
     // for as long as the database still accepts it (30 s after the deadline).
     const lastTry = new Date(assignment.ends_at).getTime() + 26_000
-    let sent = await sendSubmission(answers)
-    while (sent.error && sent.error.code !== '42501' && Date.now() < lastTry) {
-      if (isAuthError(sent.error) && (await refreshLogin()) === 'expired') break
+    let result = await sendSubmission()
+    while (result.error && result.error.code !== '42501' && Date.now() < lastTry) {
+      if (isAuthError(result.error) && (await refreshLogin()) === 'expired') break
       await sleep(randomBetween(1500, 4000))
-      sent = await sendSubmission(answers)
+      result = await sendSubmission()
     }
-    const { id: submissionId, error } = sent
+    const { sent, error } = result
     if (error) {
       // eslint-disable-next-line no-console
       console.error('[auto-submit] failed:', error.code, error.message)
       setAutoSubmitted('fail')
       setAutoSubmitError(`${error.code ? `[${error.code}] ` : ''}${error.message}${error.hint ? ` — ${error.hint}` : ''}`)
       try {
-        localStorage.setItem(
-          `web-eval:expired:${assignment.id}`,
-          JSON.stringify({ files: filesRef.current, at: new Date().toISOString() })
-        )
+        for (const { a } of parts) {
+          localStorage.setItem(`web-eval:expired:${a.id}`, JSON.stringify({ files: workRef.current[a.id].files, at: new Date().toISOString() }))
+        }
       } catch {}
     } else {
       setAutoSubmitted('ok')
       forgetPages()
       proctorRef.current?.stop()
-      aiGradeQuizInBackground(submissionId, answers)
-      try { localStorage.removeItem(draftKey(assignment.id, profile.id)) } catch {}
-      await supabase.from('submission_drafts').delete()
-        .eq('assignment_id', assignment.id).eq('student_id', profile.id)
+      aiGradeQuizInBackground(sent)
+      await forgetDrafts()
     }
   }
 
-  function updateFile(name: string, v: string) {
-    setFiles(f => ({ ...f, [name]: v }))
-  }
   async function submit() {
     if (!assignment || !profile || submitting) return
     const end = new Date(assignment.ends_at).getTime()
@@ -678,12 +734,23 @@ export default function Solve() {
     const now = Date.now()
     if (now < start) return toast.error('Not open yet')
     if (now > end) return toast.error('Submission window closed')
-    const isQuiz = assignment.project.project_type === 'quiz'
+    const several = parts.length > 1
+    const isQuiz = !several && assignment.project.project_type === 'quiz'
     const qs = isQuiz ? normalizeQuiz(assignment.project.quiz).questions : []
-    const left = qs.filter(q => !isAnswered(q, filesRef.current)).length
+    const left = qs.filter(q => !isAnswered(q, workRef.current[assignment.id].files)).length
     const sure = await askConfirm({
-      title: isQuiz ? 'Submit your answers?' : 'Submit your code?',
+      title: several ? `Submit all ${parts.length} questions?` : isQuiz ? 'Submit your answers?' : 'Submit your code?',
       text: <>
+        {several && (
+          <ul className="mb-3 space-y-1">
+            {parts.map(p => (
+              <li key={p.a.id} className="flex justify-between gap-3">
+                <span className="text-vs-text truncate">Q{p.a.project.question_no} · {p.a.project.title}</span>
+                {empty.has(p.a.id) ? <span className="text-warn shrink-0">Nothing written</span> : <span className="text-ok shrink-0">Answered</span>}
+              </li>
+            ))}
+          </ul>
+        )}
         {left > 0 && <p className="mb-2 text-warn">{left} of {qs.length} question(s) are unanswered.</p>}
         <p>You can submit only once, and you can't change anything afterwards.</p>
       </>,
@@ -691,10 +758,9 @@ export default function Solve() {
     })
     // The time may have run out while the question was open.
     if (!sure || didSubmitRef.current) return
-    const answers = filesRef.current
     setSubmitting(true)
     try { proctorRef.current?.endAlerts(); await trackerRef.current?.flushNow() } catch { /* never block submitting */ }
-    const { id: submissionId, error } = await sendSubmission(answers)
+    const { sent, error } = await sendSubmission()
     setSubmitting(false)
     // Proctoring keeps running; the student can retry. Their work stays on
     // this computer (the local draft is only removed after a successful submit).
@@ -715,10 +781,8 @@ export default function Solve() {
     didSubmitRef.current = true
     forgetPages() // the list must not offer this exam again
     proctorRef.current?.stop()
-    aiGradeQuizInBackground(submissionId, answers)
-    try { localStorage.removeItem(draftKey(assignment.id, profile.id)) } catch { /* storage off */ }
-    await supabase.from('submission_drafts').delete()
-      .eq('assignment_id', assignment.id).eq('student_id', profile.id)
+    aiGradeQuizInBackground(sent)
+    await forgetDrafts()
     const attNote = duringExam ? `\n\n${attendanceSentence(myAtt ?? 'unmarked')}` : ''
     if (inSafeExamBrowser()) {
       // Stay signed in: the "Exam finished" screen has a back button to the
@@ -782,7 +846,7 @@ export default function Solve() {
           <div className="text-4xl">✓</div>
           <h1 className="text-lg font-semibold">Already submitted</h1>
           <p className="text-sm text-vs-mute">
-            You submitted <span className="text-vs-text">{assignment.project?.title ?? 'this exam'}</span> on{' '}
+            You submitted <span className="text-vs-text">{title}</span> on{' '}
             <span className="text-vs-text">{new Date(alreadySubmittedAt).toLocaleString()}</span>.
             Only one submission per assignment is allowed.
           </p>
@@ -805,12 +869,17 @@ export default function Solve() {
     )
   }
 
+  if (!part || !work[part.a.id]) return null
+  const { project } = part.a
+  const mine = work[part.a.id]
+  const noInput = locked || remaining === 'Time up' || submitting
+
   if (needsStartCheck && profile) {
     return (
       <ExamStartCheck
         assignmentId={assignment.id}
         studentId={profile.id}
-        title={assignment.project.title}
+        title={title}
         proctoring={proctoring!}
         onReady={stream => { setCamStream(stream); setStartDone(true) }}
       />
@@ -855,7 +924,7 @@ export default function Solve() {
             <span aria-hidden="true">←</span><img src="/mirai-icon.svg" alt="" className="h-7 w-7 rounded" />
           </Link>
           <div className="min-w-0">
-            <div className="font-medium truncate">{assignment.project.title}</div>
+            <div className="font-medium truncate">{title}</div>
             {duringExam && (
               <div className="text-xs text-vs-mute truncate" title="Show this to the invigilator for attendance">
                 {profile?.full_name || profile?.email}{profile?.uid ? <> · <span className="font-mono text-vs-text">{profile.uid}</span></> : null}
@@ -864,7 +933,7 @@ export default function Solve() {
           </div>
         </div>
         <div className="flex items-center justify-center gap-2 max-lg:order-3 max-lg:col-span-2">
-          {assignment.project.project_type !== 'quiz' && <RunButton onRun={runCode} disabled={locked} />}
+          {project.project_type !== 'quiz' && <RunButton onRun={runCode} disabled={locked} />}
           <button className="btn h-9 !px-5 !rounded-lg" onClick={() => void submit()} disabled={submitting || remaining === 'Time up'}>
             {submitting ? 'Submitting…' : 'Submit'}
           </button>
@@ -1010,20 +1079,41 @@ export default function Solve() {
         </div>
       )}
 
-      {assignment.project.project_type === 'quiz' ? (
+      {parts.length > 1 && (
+        <nav className="shrink-0 flex items-stretch gap-1 overflow-x-auto border-b border-vs-border bg-vs-sidebar px-3 py-1.5" aria-label="Questions">
+          {parts.map(p => {
+            const on = p.a.id === part.a.id
+            return (
+              <button key={p.a.id} type="button" aria-current={on ? 'page' : undefined} disabled={locked} onClick={() => openQuestion(p.a.id)}
+                title={empty.has(p.a.id) ? 'Nothing written yet' : 'You have written something here'}
+                className={`flex items-center gap-2 rounded-md px-3 py-1 text-[13px] whitespace-nowrap ${on ? 'bg-vs-fill text-white font-medium' : 'text-vs-mute hover:text-vs-text hover:bg-vs-panel'}`}>
+                <b>Q{p.a.project.question_no}</b>
+                <span className="max-w-[14rem] truncate max-sm:hidden">{p.a.project.title}</span>
+                <span aria-hidden="true" className={`h-2 w-2 rounded-full border ${empty.has(p.a.id) ? 'border-current opacity-50' : 'border-ok bg-ok'}`} />
+                <span className="sr-only">{empty.has(p.a.id) ? '(nothing written yet)' : '(answered)'}</span>
+              </button>
+            )
+          })}
+        </nav>
+      )}
+
+      {project.project_type === 'quiz' ? (
         <QuizTaker
-          title={assignment.project.title}
-          instructions={assignment.project.description || ''}
-          quiz={normalizeQuiz(assignment.project.quiz)}
-          answers={files}
-          onChange={updateFile}
-          disabled={locked || remaining === 'Time up' || submitting}
+          key={part.a.id}
+          title={project.title}
+          instructions={project.description || ''}
+          quiz={normalizeQuiz(project.quiz)}
+          answers={mine.files}
+          onChange={(name, v) => change(part.a.id, 'files')(f => ({ ...f, [name]: v }))}
+          disabled={noInput}
         />
       ) : (
         <CodeWorkspace
-          project={assignment.project} assets={assets} files={files} setFiles={setFiles} folders={folders} setFolders={setFolders}
-          run={run} onRun={runCode} locked={locked || remaining === 'Time up' || submitting} isExam={isExam}
-          suggestions={allowsCodeSuggestions(assignment.project.title)}
+          key={part.a.id}
+          project={project} assets={part.assets} files={mine.files} setFiles={change(part.a.id, 'files')}
+          folders={mine.folders} setFolders={change(part.a.id, 'folders')}
+          run={runs[part.a.id] ?? null} onRun={runCode} locked={noInput} isExam={isExam}
+          suggestions={allowsCodeSuggestions(project.title)}
           popupsInside={mustFullScreen} onPopup={() => { popupAt.current = Date.now() }}
           activeRef={activeRef} onCopyPath={path => trackerRef.current?.allowPaste(path)}
           onEditor={ed => { editorRef.current = ed; trackerRef.current?.attachEditor(ed) }}

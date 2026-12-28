@@ -97,6 +97,10 @@ export interface Project {
   expected_output_path?: string | null
   reference_md?: string | null
   quiz?: Quiz | null
+  /** Its place in an exam with sets (src/lib/exams.ts); all empty outside one. */
+  exam_id?: string | null
+  exam_set?: string | null
+  question_no?: number | null
   created_at: string
 }
 

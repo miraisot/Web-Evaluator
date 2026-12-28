@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
+import { fullTitle, TITLE_SELECT, type Titled } from '../../lib/exams'
 import { supabase } from '../../lib/supabase'
 import { withRetry } from '../../lib/retry'
 import { toast } from '../../lib/toast'
@@ -52,7 +53,7 @@ function DatabaseVersion() {
 
 interface Job {
   submission_id: string; attempts: number; error: string; started_at: string
-  submission: { student: { email: string; full_name: string | null } | null; assignment: { project: { title: string } | null } | null } | null
+  submission: { student: { email: string; full_name: string | null } | null; assignment: { project: Titled | null } | null } | null
 }
 
 // AI gradings that failed, or were cut off when the server stopped. They wait
@@ -71,7 +72,7 @@ function FailedGrading() {
       // A grading takes up to two minutes: younger entries may still be running.
       const before = new Date(Date.now() - 3 * 60_000).toISOString()
       setJobs(await withRetry(() => supabase.from('grading_jobs')
-        .select('submission_id, attempts, error, started_at, submission:submissions(student:profiles(email, full_name), assignment:assignments(project:projects(title)))')
+        .select('submission_id, attempts, error, started_at, submission:submissions(student:profiles(email, full_name), assignment:assignments(project:projects(' + TITLE_SELECT + ')))')
         .lt('started_at', before).order('started_at').limit(200)) as unknown as Job[])
     } catch (e) { setError(notThere(e as { code?: string }) ? 'the database is not updated yet. Run supabase/migration_3_limits_grading_queue_versions.sql once in the Supabase SQL Editor.' : (e as Error).message) }
   }
@@ -115,7 +116,7 @@ function FailedGrading() {
           <div key={j.submission_id} className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-vs-border pt-3">
             <div className="flex-1 min-w-[14rem]">
               <Link to={`/admin/submissions/${j.submission_id}`} className="text-sm font-medium hover:underline">
-                {j.submission?.student?.full_name || j.submission?.student?.email || 'Student'} · {j.submission?.assignment?.project?.title ?? 'Project'}
+                {j.submission?.student?.full_name || j.submission?.student?.email || 'Student'} · {fullTitle(j.submission?.assignment?.project) || 'Project'}
               </Link>
               <div className="text-xs text-bad break-words">{j.error}</div>
               <div className="text-xs text-vs-mute">{j.attempts} {j.attempts === 1 ? 'try' : 'tries'} · last {new Date(j.started_at).toLocaleString()}</div>

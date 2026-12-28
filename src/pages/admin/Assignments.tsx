@@ -7,7 +7,8 @@ import { withRetry } from '../../lib/retry'
 import { deleteWithUndo, notDeleted } from '../../lib/undo'
 import { confirmRemoval, countWork } from '../../lib/removeWork'
 import { attendancePatch, explainAssignError } from '../../lib/attendanceMode'
-import { dayLabel, groupTests, type AssignmentRow as Row, type TestGroup, type TestStatus } from '../../lib/testGroups'
+import { dayLabel, groupTests, peopleOf, testId, testTitle, type AssignmentRow as Row, type TestGroup, type TestStatus } from '../../lib/testGroups'
+import type { Exam, Place } from '../../lib/exams'
 import { prettyLocal, timeSpan, toLocalInput } from '../../lib/when'
 import AssignForm, { type AssignStart } from '../../components/AssignForm'
 import Dialog from '../../components/Dialog'
@@ -54,7 +55,8 @@ async function loadWork(): Promise<Work> {
 }
 
 export default function Assignments() {
-  const [projects, setProjects] = usePageState<Pick<Project, 'id' | 'title' | 'project_type' | 'category'>[]>('asg.projects', [])
+  const [projects, setProjects] = usePageState<(Pick<Project, 'id' | 'title' | 'project_type' | 'category'> & Place)[]>('asg.projects', [])
+  const [exams, setExams] = usePageState<Exam[]>('asg.exams', [])
   const [rows, setRows] = usePageState<Row[]>('asg.rows', [])
   const [sebConfigs, setSebConfigs] = usePageState<SebConfig[]>('asg.seb', [])
   const [work, setWork] = usePageState<Work | null>('asg.work', null)
@@ -82,8 +84,9 @@ export default function Assignments() {
 
   async function load() {
     try {
-      const [p, a, sc] = await Promise.all([
-        withRetry(() => supabase.from('projects').select('id, title, project_type, category').order('created_at', { ascending: false })),
+      const [p, x, a, sc] = await Promise.all([
+        withRetry(() => supabase.from('projects').select('id, title, project_type, category, exam_id, exam_set, question_no').order('created_at', { ascending: false })),
+        withRetry(() => supabase.from('exams').select('id, title, created_at').order('created_at', { ascending: false })),
         // Paged: there are more than 1000 assignments, the API's per-request cap.
         fetchAll((from, to) => supabase.from('assignments')
           .select('*, project:projects(title, project_type, category)')
@@ -94,7 +97,14 @@ export default function Assignments() {
       ])
       setSebConfigs((sc as SebConfig[]) || [])
       setProjects((p as Project[]) || [])
-      setRows(notDeleted((a as unknown as Row[]) || []))
+      setExams((x as Exam[]) || [])
+      // Its place in an exam comes from the two short lists, not from every row.
+      const placeOf = new Map(((p as Project[]) || []).map(q => [q.id, q]))
+      const examOf = new Map(((x as Exam[]) || []).map(e => [e.id, e]))
+      setRows(notDeleted(((a as unknown as Row[]) || []).map(r => {
+        const q = placeOf.get(r.project_id), exam = q?.exam_id ? examOf.get(q.exam_id) : undefined
+        return exam ? { ...r, project: { ...r.project, exam_id: q!.exam_id, exam_set: q!.exam_set, question_no: q!.question_no, exam } } : r
+      })))
       setNow(Date.now())
       setLoadError(null)
     } catch (e) { setLoadError((e as Error).message) } // the rows on screen stay
@@ -109,8 +119,8 @@ export default function Assignments() {
 
   const q = useDebounced(query).trim().toLowerCase()
   const matching = useMemo(() => groupTests(rows.filter(r =>
-    (!filterProject || r.project_id === filterProject) &&
-    (!q || r.project.title.toLowerCase().includes(q) || (r.assignee_email || '').toLowerCase().includes(q))), now), [rows, filterProject, q, now])
+    (!filterProject || testId(r) === filterProject) &&
+    (!q || testTitle(r).toLowerCase().includes(q) || (r.assignee_email || '').toLowerCase().includes(q))), now), [rows, filterProject, q, now])
   const counts = useMemo(() => {
     const c = { all: matching.length, live: 0, upcoming: 0, finished: 0 }
     for (const g of matching) c[g.status]++
@@ -139,7 +149,7 @@ export default function Assignments() {
   }
   function addStudents(g: TestGroup) {
     const like = g.slots[0].rows[0]
-    openForm({ projectId: g.projectId, startsAt: g.slots[0].startsAt, endsAt: g.slots[0].endsAt, sebConfigId: like.seb_config_id ?? '', attendance: attendanceModeOf(like), addingTo: g.project.title })
+    openForm({ projectId: g.id, startsAt: g.slots[0].startsAt, endsAt: g.slots[0].endsAt, sebConfigId: like.seb_config_id ?? '', attendance: attendanceModeOf(like), addingTo: g.title })
   }
 
   async function remove(list: Row[], what: string) {
@@ -183,7 +193,7 @@ export default function Assignments() {
       if (error) { setBusy(false); void load(); toast.error(`Stopped after ${i} of ${ids.length}: ${explainAssignError(error.message)}`); return }
     }
     setBusy(false)
-    toast.success(`Updated for ${ids.length === 1 && list[0].is_public ? 'everyone' : students(ids.length)}.`, { ms: 20_000, action: { label: 'Undo', run: async () => {
+    toast.success(`Updated for ${ids.length === 1 && list[0].is_public ? 'everyone' : students(peopleOf(list).length)}.`, { ms: 20_000, action: { label: 'Undo', run: async () => {
       for (const [old, group] of before) {
         for (let i = 0; i < group.length; i += 100) {
           const { error } = await supabase.from('assignments').update(JSON.parse(old)).in('id', group.slice(i, i + 100))
@@ -204,8 +214,8 @@ export default function Assignments() {
     const ids = list.map(r => r.id)
     if (!ids.length) return
     if (!confirm(on
-      ? `Show the marks to students for ${ids.length} assignment(s)? They will see their marks and feedback (never the answer key). Check AI-graded marks first.`
-      : `Hide the marks for ${ids.length} assignment(s)? Students will no longer see them.`)) return
+      ? `Show the marks to students for ${peopleOf(list).length} assignment(s)? They will see their marks and feedback (never the answer key). Check AI-graded marks first.`
+      : `Hide the marks for ${peopleOf(list).length} assignment(s)? Students will no longer see them.`)) return
     setBusy(true)
     for (let i = 0; i < ids.length; i += 100) {
       const { error } = await supabase.from('assignments').update({ results_released: on }).in('id', ids.slice(i, i + 100))
@@ -226,27 +236,33 @@ export default function Assignments() {
 
   function card(g: TestGroup) {
     const everyone = g.rows.find(r => r.is_public)
-    const named = g.rows.filter(r => !r.is_public).length
+    const named = g.people.filter(p => p.email).length
     const chosen = g.rows.filter(r => selected.has(r.id)).length
     // A search for a student shows (and changes) only the matching students of a test.
-    const partly = !!q && !g.project.title.toLowerCase().includes(q)
+    const partly = !!q && !g.title.toLowerCase().includes(q)
     const isOpen = partly || open.has(g.key)
-    const done = work && g.rows.reduce((n, r) => { const w = work.get(r.id); return w ? { submitted: n.submitted + w.submitted, graded: n.graded + w.graded } : n }, { submitted: 0, graded: 0 })
+    const done = work && g.people.reduce((n, p) => {
+      const w = p.rows.flatMap(r => work.get(r.id) ?? [])
+      if (!w.length) return n
+      // An exam counts once: handed in with any question, graded with all of them.
+      return p.set ? { submitted: n.submitted + 1, graded: n.graded + Number(w.every(x => x.graded)) }
+        : { submitted: n.submitted + w[0].submitted, graded: n.graded + w[0].graded }
+    }, { submitted: 0, graded: 0 })
     const seb = g.rows.filter(r => r.seb_config_id)
     const attendance = [...new Set(g.rows.map(attendanceModeOf))].filter(m => m !== 'off')
     const released = g.rows.filter(r => r.results_released).length
     const some = (n: number) => (n < g.rows.length ? ` (${n} of ${g.rows.length})` : '')
     return (
-      <article key={g.key} className={`card space-y-3 ${chosen ? '!border-vs-accent' : ''}`} aria-label={g.project.title}>
+      <article key={g.key} className={`card space-y-3 ${chosen ? '!border-vs-accent' : ''}`} aria-label={g.title}>
         <div className="flex items-start gap-3">
           <input type="checkbox" className="mt-1 shrink-0 w-4 h-4" checked={chosen === g.rows.length}
             ref={el => { if (el) el.indeterminate = chosen > 0 && chosen < g.rows.length }}
-            onChange={e => select(g.rows, e.target.checked)} aria-label={`Select all of ${g.project.title}`} />
+            onChange={e => select(g.rows, e.target.checked)} aria-label={`Select all of ${g.title}`} />
           <div className="min-w-0 flex-1 space-y-1">
             <div className="flex flex-wrap items-center gap-2">
-              <h3 className="font-medium break-words min-w-0">{g.project.title}</h3>
+              <h3 className="font-medium break-words min-w-0">{g.title}</h3>
               <Tag cls={`border ${STATUS[g.status].cls}`}>{STATUS[g.status].label}</Tag>
-              <Tag cls={projectTypePill(g.project.project_type)}>{projectTypeLabel(g.project.project_type)}</Tag>
+              {g.sets.length > 0 ? <Tag cls="bg-ok/15 text-ok">Exam</Tag> : <Tag cls={projectTypePill(g.project.project_type)}>{projectTypeLabel(g.project.project_type)}</Tag>}
               {seb.length > 0 && <Tag cls="bg-warn/15 text-warn" title={[...new Set(seb.map(r => sebConfigs.find(c => c.id === r.seb_config_id)?.name))].join(', ')}>Safe Exam Browser{some(seb.length)}</Tag>}
               {attendance.map(m => <Tag key={m} cls="bg-info/15 text-info" title={`Attendance ${ATTENDANCE_LABEL[m]}`}>{m === 'before' ? 'Entry by invigilator' : 'Attendance'}</Tag>)}
               {released > 0 && <Tag cls="bg-ok/15 text-ok" title="Students can see their marks">Marks visible{some(released)}</Tag>}
@@ -258,6 +274,7 @@ export default function Assignments() {
             <div className="text-sm">
               {[everyone && 'Everyone', named > 0 && students(named)].filter(Boolean).join(' + ')}
               {partly && <span className="text-warn"> matching your search</span>}
+              {g.sets.length > 0 && <span className="text-vs-mute"> · {g.sets.map(s => `Set ${s}: ${g.people.filter(p => p.set === s).length}`).join(' · ')}</span>}
               {done && g.status !== 'upcoming' && <span className="text-vs-mute"> · {done.submitted} handed in · {done.graded} graded</span>}
             </div>
           </div>
@@ -266,34 +283,38 @@ export default function Assignments() {
           <button className="btn-ghost" onClick={() => setEditing(g.rows)}>Edit times &amp; rules</button>
           <button className="btn-ghost" onClick={() => addStudents(g)}>Add students</button>
           {!partly && <button className="btn-ghost" aria-expanded={isOpen} onClick={() => toggleOpen(g.key)}>{isOpen ? 'Hide list' : 'Student list'}</button>}
-          <Link className="btn-ghost" to={`/admin/submissions?project=${g.projectId}`}>Work &amp; grades</Link>
+          <Link className="btn-ghost" to={`/admin/submissions?project=${g.id}`}>Work &amp; grades</Link>
           {(g.status === 'finished' || released > 0) && (released < g.rows.length
             ? <button className="btn-ghost" disabled={busy} onClick={() => void setResultsReleased(g.rows, true)}>Show marks to students</button>
             : <button className="btn-ghost" disabled={busy} onClick={() => void setResultsReleased(g.rows, false)}>Hide marks</button>)}
           <button className="btn-ghost text-bad sm:ml-auto" disabled={busy}
-            onClick={() => void remove(g.rows, `"${g.project.title}" for ${everyone ? 'everyone' : students(named)}`)}>{partly ? 'Remove' : 'Remove test'}</button>
+            onClick={() => void remove(g.rows, `"${g.title}" for ${everyone ? 'everyone' : students(named)}`)}>{partly ? 'Remove' : 'Remove test'}</button>
         </div>
         {isOpen && (
           <div className="border-t border-vs-border pt-3 space-y-2">
             {g.slots.length > 1 && (
               <div className="flex flex-wrap gap-2">
                 {g.slots.map(s => (
-                  <button key={s.startsAt + s.endsAt} className="btn-ghost text-xs" onClick={() => select(s.rows, true)}>Select {timeSpan(s.startsAt, s.endsAt)}: {s.rows.length}</button>
+                  <button key={s.startsAt + s.endsAt} className="btn-ghost text-xs" onClick={() => select(s.rows, true)}>Select {timeSpan(s.startsAt, s.endsAt)}: {peopleOf(s.rows).length}</button>
                 ))}
               </div>
             )}
-            <VirtualList items={g.rows} keyOf={r => r.id} estimate={42} render={r => (
-              <div className="flex items-center gap-3 rounded bg-vs-bg px-3 py-1.5 text-sm">
-                <input type="checkbox" className="shrink-0" checked={selected.has(r.id)} onChange={e => select([r], e.target.checked)}
-                  aria-label={`Select ${r.assignee_email || 'everyone'} · ${r.project.title}`} />
-                <span className="min-w-0 flex-1 break-all">{r.is_public ? 'Everyone' : r.assignee_email}
-                  {g.slots.length > 1 && <span className="block text-xs text-vs-mute">{timeSpan(r.starts_at, r.ends_at)}</span>}
-                </span>
-                {!r.is_public && work?.get(r.id) && <span className="text-xs text-ok whitespace-nowrap">{work.get(r.id)!.graded ? 'Graded' : 'Handed in'}</span>}
-                <button className="text-xs text-bad hover:underline shrink-0" disabled={busy}
-                  onClick={() => void remove([r], `"${r.project.title}" for ${r.is_public ? 'everyone' : r.assignee_email}`)}>Remove</button>
-              </div>
-            )} />
+            <VirtualList items={g.people} keyOf={p => p.key} estimate={42} render={p => {
+              const w = p.rows.flatMap(r => work?.get(r.id) ?? [])
+              return (
+                <div className="flex items-center gap-3 rounded bg-vs-bg px-3 py-1.5 text-sm">
+                  <input type="checkbox" className="shrink-0" checked={p.rows.every(r => selected.has(r.id))} onChange={e => select(p.rows, e.target.checked)}
+                    aria-label={`Select ${p.email || 'everyone'} · ${g.title}`} />
+                  {p.set && <b className="shrink-0 text-xs">Set {p.set}</b>}
+                  <span className="min-w-0 flex-1 break-all">{p.email ?? 'Everyone'}
+                    {g.slots.length > 1 && <span className="block text-xs text-vs-mute">{timeSpan(p.rows[0].starts_at, p.rows[0].ends_at)}</span>}
+                  </span>
+                  {p.email && w.length > 0 && <span className="text-xs text-ok whitespace-nowrap">{w.every(x => x.graded) ? 'Graded' : 'Handed in'}</span>}
+                  <button className="text-xs text-bad hover:underline shrink-0" disabled={busy}
+                    onClick={() => void remove(p.rows, `"${g.title}${p.set ? ` · Set ${p.set}` : ''}" for ${p.email ?? 'everyone'}`)}>Remove</button>
+                </div>
+              )
+            }} />
           </div>
         )}
       </article>
@@ -309,7 +330,7 @@ export default function Assignments() {
       </div>
 
       {assigning && (
-        <AssignForm key={JSON.stringify(assigning)} projects={projects} rows={rows} sebConfigs={sebConfigs} hasDuringColumn={hasDuringColumn}
+        <AssignForm key={JSON.stringify(assigning)} projects={projects} exams={exams} rows={rows} sebConfigs={sebConfigs} hasDuringColumn={hasDuringColumn}
           start={assigning} onCancel={() => setAssigning(null)}
           onDone={() => { setAssigning(null); setStatus('all'); setQuery(''); setFilterProject(''); void load() }} />
       )}
@@ -326,8 +347,9 @@ export default function Assignments() {
         <input className="input sm:max-w-[230px] sm:ml-auto !py-1.5" type="search" aria-label="Search assignments" placeholder="Search test or student email…"
           value={query} onChange={e => setQuery(e.target.value)} />
         <select className="input sm:max-w-[230px] !py-1.5" aria-label="Filter by project" value={filterProject} onChange={e => setFilterProject(e.target.value)}>
-          <option value="">All projects</option>
-          {projects.map(p => <option key={p.id} value={p.id}>{p.title}</option>)}
+          <option value="">All tests</option>
+          {exams.map(x => <option key={x.id} value={x.id}>{x.title}</option>)}
+          {projects.filter(p => !p.exam_id).map(p => <option key={p.id} value={p.id}>{p.title}</option>)}
         </select>
       </div>
 
@@ -344,7 +366,7 @@ export default function Assignments() {
 
       {filtered && tests.length > 0 && (
         <button className="text-sm text-vs-accent hover:underline" onClick={() => select(tests.flatMap(g => g.rows), true)}>
-          Select all shown ({tests.reduce((n, g) => n + g.rows.length, 0)})
+          Select all shown ({tests.reduce((n, g) => n + g.people.length, 0)})
         </button>
       )}
       <div className="space-y-6 fade-in">
@@ -361,11 +383,11 @@ export default function Assignments() {
 
       {picked.length > 0 && (
         <div className="sticky bottom-3 z-20 card !bg-vs-panel !border-vs-accent shadow-2xl flex flex-wrap items-center gap-2">
-          <span className="text-sm font-medium mr-auto">{picked.length} selected</span>
+          <span className="text-sm font-medium mr-auto">{peopleOf(picked).length} selected</span>
           <button className="btn" disabled={busy} onClick={() => setEditing(picked)}>Edit times &amp; rules</button>
           <button className="btn-ghost" disabled={busy} onClick={() => void setResultsReleased(picked, true)}>Show marks</button>
           <button className="btn-ghost" disabled={busy} onClick={() => void setResultsReleased(picked, false)}>Hide marks</button>
-          <button className="btn-ghost text-bad" disabled={busy} onClick={() => void remove(picked, `${picked.length} selected assignment(s)`)}>Remove</button>
+          <button className="btn-ghost text-bad" disabled={busy} onClick={() => void remove(picked, `${peopleOf(picked).length} selected assignment(s)`)}>Remove</button>
           <button className="btn-ghost" onClick={() => setSelected(new Set())}>Clear</button>
         </div>
       )}
@@ -389,7 +411,7 @@ function EditDialog({ rows, sebConfigs, hasDuringColumn, busy, onClose, onSave }
   const [attendance, setAttendance] = useState<'keep' | AttendanceMode>('keep')
   const [error, setError] = useState<string>()
   const live = rows.some(r => new Date(r.starts_at).getTime() <= Date.now() && Date.now() <= new Date(r.ends_at).getTime())
-  const titles = [...new Set(rows.map(r => r.project.title))]
+  const titles = [...new Set(rows.map(testTitle))]
   // Minutes only: an untouched field must not cut the seconds off a saved time.
   const moved = !same || starts !== toLocalInput(rows[0].starts_at) || ends !== toLocalInput(rows[0].ends_at)
 
@@ -414,7 +436,7 @@ function EditDialog({ rows, sebConfigs, hasDuringColumn, busy, onClose, onSave }
       <div className="card w-full max-w-lg space-y-4">
         <div>
           <h3 className="font-semibold">Edit times and rules</h3>
-          <p className="text-sm text-vs-mute">{titles.slice(0, 3).join(', ')}{titles.length > 3 ? ` and ${titles.length - 3} more` : ''} · {rows.length === 1 ? rows[0].assignee_email ?? 'everyone' : students(rows.length)}</p>
+          <p className="text-sm text-vs-mute">{titles.slice(0, 3).join(', ')}{titles.length > 3 ? ` and ${titles.length - 3} more` : ''} · {peopleOf(rows).length === 1 ? rows[0].assignee_email ?? 'everyone' : students(peopleOf(rows).length)}</p>
         </div>
         {!same && <p className="text-xs text-warn">These have different times now. Leave the times empty to keep each one's own.</p>}
         <div className="grid gap-3 sm:grid-cols-2">

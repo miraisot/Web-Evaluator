@@ -3,4 +3,4 @@
  * Raise it together with a new supabase/migration_<n>_<name>.sql; a test
  * compares the two, and Admin → System warns when the database is behind.
  */
-export const DB_VERSION = 3
+export const DB_VERSION = 4

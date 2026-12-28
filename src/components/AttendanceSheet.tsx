@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { repeatEvery } from '../lib/timers'
 import { toast } from '../lib/toast'
+import { TITLE_SELECT, type Titled } from '../lib/exams'
 import { supabase } from '../lib/supabase'
 import { fetchAll } from '../lib/fetchAll'
 import { downloadCsv } from '../lib/csv'
@@ -31,8 +32,12 @@ interface ExamRow {
   results_released?: boolean
   require_admission?: boolean
   seb_config_id?: string | null
-  project: { title: string } | null
+  project: Titled | null
 }
+/** All sets and questions of an exam are one title. */
+const examTitle = (a: ExamRow) => a.project?.exam?.title ?? a.project?.title ?? 'Exam'
+/** One student's part: "Set A · Q2" of an exam. */
+const partTitle = (a: ExamRow | undefined) => (a?.project?.exam ? `Set ${a.project.exam_set} · Q${a.project.question_no}` : a?.project?.title ?? 'Exam')
 
 interface AttendanceRow {
   assignment_id: string
@@ -109,7 +114,7 @@ export default function AttendanceSheet() {
     let list: ExamRow[]
     try {
       list = (await fetchAll((from, to) => supabase.from('assignments')
-        .select('*, project:projects(title)')
+        .select('*, project:projects(' + TITLE_SELECT + ')')
         .eq('require_admission', true)
         .lt('starts_at', dayEnd.toISOString()).gte('ends_at', dayStart.toISOString())
         .order('starts_at', { ascending: true }).order('id', { ascending: true })
@@ -200,7 +205,7 @@ export default function AttendanceSheet() {
       if (seen.has(k)) return
       seen.add(k)
       partsOf.set(email, [...(partsOf.get(email) ?? []), {
-        assignmentId, title: byId.get(assignmentId)?.project?.title ?? 'Exam', att: a,
+        assignmentId, title: partTitle(byId.get(assignmentId)), att: a,
         submittedAt: subs.get(k) ?? null,
       }])
     }
@@ -339,7 +344,7 @@ export default function AttendanceSheet() {
   const shown = rows.filter(r => (show === 'all' || statusOf(r) === show)
     && (!q || r.email.includes(q) || (r.person.name ?? '').toLowerCase().includes(q) || (r.person.uid ?? '').toLowerCase().includes(q)))
 
-  const titles = [...new Set(current.map(a => a.project?.title ?? 'Exam'))].sort((x, y) => x.localeCompare(y, undefined, { numeric: true }))
+  const titles = [...new Set(current.map(examTitle))].sort((x, y) => x.localeCompare(y, undefined, { numeric: true }))
   const title = titles.join(' + ') || 'exam'
   function exportCsv() {
     const label: Record<Status, string> = { waiting: 'Not marked (waiting)', unmarked: 'Not marked', present: 'Present', absent: 'Absent' }
@@ -416,7 +421,7 @@ export default function AttendanceSheet() {
   }
   const card = ([k, g]: [string, ExamRow[]]) => {
     const ph = phase(g)
-    const parts = [...new Set(g.map(a => a.project?.title ?? 'Exam'))].sort((x, y) => x.localeCompare(y, undefined, { numeric: true }))
+    const parts = [...new Set(g.map(examTitle))].sort((x, y) => x.localeCompare(y, undefined, { numeric: true }))
     const students = new Set(g.filter(a => !a.is_public && a.assignee_email).map(a => a.assignee_email!.toLowerCase())).size
     const isPublic = g.some(a => a.is_public)
     return (

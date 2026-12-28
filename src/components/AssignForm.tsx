@@ -5,12 +5,15 @@ import { fetchAll } from '../lib/fetchAll'
 import { attendancePatch, explainAssignError } from '../lib/attendanceMode'
 import type { AssignmentRow } from '../lib/testGroups'
 import { formatDuration, prettyLocal, toLocalInput } from '../lib/when'
+import { setsOf, shareOut, type Exam, type Question } from '../lib/exams'
 import Field, { focusFirstError, isEmail } from './Field'
 import type { AttendanceMode, Campus, Project, SebConfig } from '../lib/types'
 import { BATCHES, CAMPUSES, EXAM_MAX_HOURS, isExamTest } from '../lib/types'
 
-type Mode = 'emails' | 'roster' | 'public'
+// 'sets': one list of students per set (exams only).
+type Mode = 'emails' | 'roster' | 'public' | 'sets'
 export interface AssignStart {
+  /** A project, or an exam with sets. */
   projectId?: string
   startsAt?: string
   endsAt?: string
@@ -33,9 +36,26 @@ function Step({ n, title, children }: { n: number; title: string; children: Reac
 
 const chip = (on: boolean) => `px-3 py-1.5 rounded border text-sm ${on ? 'bg-vs-accent/20 border-vs-accent text-vs-text' : 'border-vs-border text-vs-mute hover:text-vs-text'}`
 
-/** Gives one project to students: what, who, when and under which exam rules. */
-export default function AssignForm({ projects, rows, sebConfigs, hasDuringColumn, start, onDone, onCancel }: {
-  projects: Pick<Project, 'id' | 'title' | 'category'>[]
+const splitEmails = (text: string) => [...new Set(text.split(/[\s,;]+/).map(s => s.trim().toLowerCase()).filter(Boolean))]
+const notEmails = (bad: string[]) => `Not ${bad.length === 1 ? 'an email address' : 'email addresses'}: ${some(bad)}`
+const some = (list: string[]) => `${list.slice(0, 5).join(', ')}${list.length > 5 ? ` and ${list.length - 5} more` : ''}`
+
+/** Why this plan can't be used: someone would get a second set. */
+function otherSet(plan: Map<string, string>, has: Map<string, string>): string | undefined {
+  const wrong = [...plan].filter(([e, s]) => has.has(e) && has.get(e) !== s)
+  return wrong.length ? `${some(wrong.map(([e]) => `${e} (Set ${has.get(e)})`))} ${wrong.length === 1 ? 'has' : 'have'} another set of this exam already. Remove it for them under Assigned tests first.` : undefined
+}
+
+/** Which set each student has in this exam already. */
+function setsNow(rows: { assignee_email: string | null; project_id: string }[], questions: Question[]): Map<string, string> {
+  const setOf = new Map(questions.map(q => [q.id, q.exam_set!]))
+  return new Map(rows.filter(r => r.assignee_email && setOf.has(r.project_id)).map(r => [r.assignee_email!.toLowerCase(), setOf.get(r.project_id)!]))
+}
+
+/** Gives a project, or an exam with sets, to students: what, who, when and under which exam rules. */
+export default function AssignForm({ projects, exams, rows, sebConfigs, hasDuringColumn, start, onDone, onCancel }: {
+  projects: (Question & Pick<Project, 'category'>)[]
+  exams: Exam[]
   /** What is assigned already, to say who gets new times instead of a new test. */
   rows: AssignmentRow[]
   sebConfigs: SebConfig[]
@@ -45,7 +65,14 @@ export default function AssignForm({ projects, rows, sebConfigs, hasDuringColumn
   onCancel: () => void
 }) {
   const [projectId, setProjectId] = useState(start.projectId ?? '')
-  const [mode, setMode] = useState<Mode>('emails')
+  const [projectMode, setProjectMode] = useState<Mode>('emails')
+  const [examMode, setExamMode] = useState<Mode>('sets')
+  const chosen = exams.find(x => x.id === projectId)
+  const questions = useMemo(() => projects.filter(p => chosen && p.exam_id === chosen.id), [projects, chosen])
+  const sets = useMemo(() => (chosen ? [...setsOf(questions, chosen.id)] : []), [chosen, questions])
+  const mode = chosen ? examMode : projectMode
+  const setMode = chosen ? setExamMode : setProjectMode
+  const [perSet, setPerSet] = useState<Record<string, string>>({})
   const [emails, setEmails] = useState('')
   // Assign by campus + batch: picks from the pre-registration roster and
   // fills the email list, so the existing per-email flow handles the rest.
@@ -94,21 +121,35 @@ export default function AssignForm({ projects, rows, sebConfigs, hasDuringColumn
     return n
   }
 
-  const typed = useMemo(() => [...new Set(emails.split(/[\s,;]+/).map(s => s.trim().toLowerCase()).filter(Boolean))], [emails])
+  const typed = useMemo(() => (mode === 'sets' ? [...new Set(sets.flatMap(([s]) => splitEmails(perSet[s] ?? '')))] : splitEmails(emails)), [mode, sets, perSet, emails])
   const list = useMemo(() => (mode === 'roster' ? [...new Set(roster.map(r => r.email.trim().toLowerCase()).filter(Boolean))] : typed), [mode, roster, typed])
+  // Exams: who gets which set. The student's email → A, B, …
+  const has = useMemo(() => setsNow(rows, questions), [rows, questions])
+  const plan = useMemo(() => (mode === 'sets'
+    ? new Map(sets.flatMap(([s]) => splitEmails(perSet[s] ?? '').map(e => [e, s] as const)))
+    : shareOut(list, sets.map(([s]) => s), has)), [mode, sets, perSet, list, has])
   const already = useMemo(() => {
+    if (chosen) return list.filter(e => has.has(e)).length
     const have = new Set(rows.filter(r => r.project_id === projectId).map(r => (r.is_public ? '*' : r.assignee_email?.toLowerCase())))
     return mode === 'public' ? Number(have.has('*')) : list.filter(e => have.has(e)).length
-  }, [rows, projectId, list, mode])
+  }, [rows, projectId, list, mode, chosen, has])
 
   async function create(e: FormEvent) {
     e.preventDefault()
     if (busy) return
     const bad = typed.filter(s => !isEmail(s))
     const found: typeof errors = {}
-    if (!projectId) found.project = 'Pick the project to assign.'
-    if (mode === 'emails' && !typed.length) found.emails = 'Add at least one student email.'
-    else if (mode === 'emails' && bad.length) found.emails = `Not ${bad.length === 1 ? 'an email address' : 'email addresses'}: ${bad.slice(0, 5).join(', ')}${bad.length > 5 ? ` and ${bad.length - 5} more` : ''}`
+    if (!projectId) found.project = 'Pick what to assign.'
+    else if (chosen && !sets.length) found.project = 'This exam has no questions yet. Add them under Projects first.'
+    if (mode !== 'roster' && mode !== 'public' && !typed.length) found.emails = 'Add at least one student email.'
+    else if (mode !== 'roster' && mode !== 'public' && bad.length) found.emails = notEmails(bad)
+    else if (mode === 'sets') {
+      const lists = sets.map(([s]) => splitEmails(perSet[s] ?? ''))
+      const twice = typed.filter(e => lists.filter(l => l.includes(e)).length > 1)
+      if (twice.length) found.emails = `In more than one set: ${some(twice)}. Each student gets one set.`
+      else found.emails = otherSet(plan, has)
+      if (!found.emails) delete found.emails
+    }
     if (mode === 'roster' && !roster.length) found.roster = rosterLoading ? 'Still looking up the students. Try again in a moment.' : 'Pick a campus and batch that have students.'
     if (!starts) found.starts = 'Set when it opens.'
     if (!ends) found.ends = 'Set when it closes.'
@@ -116,10 +157,47 @@ export default function AssignForm({ projects, rows, sebConfigs, hasDuringColumn
     setErrors(found)
     if (Object.keys(found).length) { focusFirstError(e.currentTarget as HTMLElement); return }
     setBusy(true)
-    const error = await save().catch(err => (err as Error).message)
+    const error = await (chosen ? saveExam() : save()).catch(err => (err as Error).message)
     setBusy(false)
     if (error) toast.error(error)
     else onDone()
+  }
+
+  const times = () => ({ starts_at: new Date(starts).toISOString(), ends_at: new Date(ends).toISOString(), seb_config_id: sebConfigId || null, ...attendancePatch(attendanceMode, hasDuringColumn) })
+
+  /** Every question of their set for every student. Whoever has it already keeps it and gets the new times. */
+  async function saveExam(): Promise<string | null> {
+    const ids = questions.map(q => q.id)
+    const existing: { id: string; assignee_email: string | null; project_id: string }[] = []
+    for (let i = 0; i < ids.length; i += 100) {
+      existing.push(...await fetchAll<typeof existing[number]>((from, to) => supabase.from('assignments')
+        .select('id, assignee_email, project_id').in('project_id', ids.slice(i, i + 100)).eq('is_public', false)
+        .order('id', { ascending: true }).range(from, to)))
+    }
+    // As it is now: someone else may have assigned it since this page was loaded.
+    const now = setsNow(existing, questions)
+    const who = mode === 'sets' ? plan : shareOut(list, sets.map(([s]) => s), now)
+    const wrong = otherSet(who, now)
+    if (wrong) return wrong
+    const known = new Map(existing.map(a => [`${a.assignee_email!.toLowerCase()} ${a.project_id}`, a.id]))
+    const update: string[] = [], insert: Record<string, unknown>[] = []
+    for (const [email, set] of who) for (const q of sets.find(([s]) => s === set)?.[1] ?? []) {
+      const id = known.get(`${email} ${q.id}`)
+      if (id) update.push(id)
+      else insert.push({ project_id: q.id, assignee_email: email, is_public: false, ...times() })
+    }
+    // The new ones first, all or none of them.
+    if (insert.length) {
+      const { error } = await supabase.from('assignments').insert(insert)
+      if (error) return explainAssignError(error.message)
+    }
+    for (let i = 0; i < update.length; i += 100) {
+      const { error } = await supabase.from('assignments').update(times()).in('id', update.slice(i, i + 100))
+      if (error) return `Stopped after ${i} of ${update.length} changed times: ${explainAssignError(error.message)}. Press Assign again.`
+    }
+    const per = sets.map(([s]) => [s, [...who.values()].filter(x => x === s).length] as const).filter(([, n]) => n)
+    toast.success(`"${chosen!.title}" is assigned: ${per.map(([s, n]) => `Set ${s} to ${n}`).join(', ')}.`)
+    return null
   }
 
   async function save(): Promise<string | null> {
@@ -127,15 +205,15 @@ export default function AssignForm({ projects, rows, sebConfigs, hasDuringColumn
     // delete and re-insert: deleting an assignment also deletes the students'
     // drafts and submissions for it.
     // Re-saving also applies the Safe Exam Browser and attendance choices.
-    const times = { starts_at: new Date(starts).toISOString(), ends_at: new Date(ends).toISOString(), seb_config_id: sebConfigId || null, ...attendancePatch(attendanceMode, hasDuringColumn) }
+    const patch = times()
     if (mode === 'public') {
       // At most one public row per project.
       const { data: existing, error: readErr } = await supabase.from('assignments')
         .select('id').eq('project_id', projectId).eq('is_public', true).maybeSingle()
       if (readErr) return readErr.message
       const { error } = existing
-        ? await supabase.from('assignments').update(times).eq('id', existing.id)
-        : await supabase.from('assignments').insert({ project_id: projectId, assignee_email: null, is_public: true, ...times })
+        ? await supabase.from('assignments').update(patch).eq('id', existing.id)
+        : await supabase.from('assignments').insert({ project_id: projectId, assignee_email: null, is_public: true, ...patch })
       if (error) return explainAssignError(error.message)
       toast.success(existing ? 'Times updated for everyone.' : 'Published to everyone.')
       return null
@@ -146,11 +224,11 @@ export default function AssignForm({ projects, rows, sebConfigs, hasDuringColumn
     const idByEmail = new Map(existing.map(a => [String(a.assignee_email).toLowerCase(), a.id]))
     const updateIds = list.filter(email => idByEmail.has(email)).map(email => idByEmail.get(email)!)
     const inserts = list.filter(email => !idByEmail.has(email)).map(email => ({
-      project_id: projectId, assignee_email: email, is_public: false, ...times,
+      project_id: projectId, assignee_email: email, is_public: false, ...patch,
     }))
     // In parts: the ids travel in the address, which has a length limit.
     for (let i = 0; i < updateIds.length; i += 100) {
-      const { error } = await supabase.from('assignments').update(times).in('id', updateIds.slice(i, i + 100))
+      const { error } = await supabase.from('assignments').update(patch).in('id', updateIds.slice(i, i + 100))
       if (error) return `Stopped after ${i} of ${updateIds.length}: ${explainAssignError(error.message)}`
     }
     if (inserts.length) {
@@ -161,8 +239,8 @@ export default function AssignForm({ projects, rows, sebConfigs, hasDuringColumn
     return null
   }
 
-  const project = projects.find(p => p.id === projectId)
-  const title = project?.title
+  const project = chosen ? questions[0] : projects.find(p => p.id === projectId)
+  const title = chosen?.title ?? project?.title
   const who = mode === 'public' ? 'every signed-in student' : `${list.length} student${list.length === 1 ? '' : 's'}`
   const timesOk = !!starts && !!ends && new Date(ends) > new Date(starts)
   const exam = timesOk && !!project && isExamTest({ starts_at: starts, ends_at: ends, seb_config_id: sebConfigId || null, require_admission: attendanceMode !== 'off' }, project)
@@ -176,20 +254,37 @@ export default function AssignForm({ projects, rows, sebConfigs, hasDuringColumn
       <div className="grid gap-6 lg:grid-cols-2">
         <div className="space-y-6">
           <Step n={1} title="What">
-            <Field label="Project" error={errors.project}>
+            <Field label="Exam or project" error={errors.project} hint={chosen && sets.length > 0 && sets.map(([s, l]) => `Set ${s}: ${l.length} question${l.length === 1 ? '' : 's'}`).join(' · ')}>
               <select className="input" value={projectId} onChange={e => setProjectId(e.target.value)}>
-                <option value="">Pick a project (newest first)</option>
-                {projects.map(p => <option key={p.id} value={p.id}>{p.title}</option>)}
+                <option value="">Pick one (newest first)</option>
+                {exams.length > 0 && <optgroup label="Exams with sets">{exams.map(x => <option key={x.id} value={x.id}>{x.title}</option>)}</optgroup>}
+                <optgroup label="Projects">{projects.filter(p => !p.exam_id).map(p => <option key={p.id} value={p.id}>{p.title}</option>)}</optgroup>
               </select>
             </Field>
           </Step>
 
           <Step n={2} title="Who">
             <div className="flex flex-wrap gap-2" role="group" aria-label="Who gets it">
-              {([['emails', 'By email'], ['roster', 'By campus + batch'], ['public', 'Everyone']] as const).map(([k, label]) => (
-                <button key={k} type="button" aria-pressed={mode === k} onClick={() => setMode(k)} className={chip(mode === k)}>{label}</button>
+              {(chosen
+                ? [['sets', 'Choose for each set'], ['emails', 'Share out: by email'], ['roster', 'Share out: campus + batch']] as [Mode, string][]
+                : [['emails', 'By email'], ['roster', 'By campus + batch'], ['public', 'Everyone']] as [Mode, string][]).map(([k, label]) => (
+                <button key={k} type="button" aria-pressed={mode === k} onClick={() => { setMode(k); setErrors({}) }} className={chip(mode === k)}>{label}</button>
               ))}
             </div>
+            {mode === 'sets' && (
+              <div className="space-y-3">
+                {sets.map(([s]) => {
+                  const n = splitEmails(perSet[s] ?? '').length
+                  return (
+                    <Field key={s} label={`Students for Set ${s}`} hint={n ? `${n} email${n === 1 ? '' : 's'}` : undefined}>
+                      <textarea className="input min-h-[62px]" value={perSet[s] ?? ''} onChange={e => setPerSet(m => ({ ...m, [s]: e.target.value }))}
+                        placeholder="one@example.com, two@example.com" />
+                    </Field>
+                  )
+                })}
+                {errors.emails && <p role="alert" className="text-xs text-bad">{errors.emails}</p>}
+              </div>
+            )}
             {mode === 'emails' && (
               <Field label="Student emails" error={errors.emails} hint={typed.length ? `${typed.length} email${typed.length === 1 ? '' : 's'}` : 'Paste a column from a sheet, or separate with commas, spaces or new lines.'}>
                 <textarea className="input min-h-[110px]" value={emails} onChange={e => setEmails(e.target.value)}
@@ -221,6 +316,14 @@ export default function AssignForm({ projects, rows, sebConfigs, hasDuringColumn
                 </div>
                 {errors.roster && <p role="alert" className="text-xs text-bad">{errors.roster}</p>}
               </div>
+            )}
+            {chosen && mode !== 'sets' && plan.size > 0 && (
+              <details className="text-sm rounded border border-vs-border px-3 py-2">
+                <summary className="cursor-pointer">{sets.map(([s]) => `Set ${s}: ${[...plan.values()].filter(x => x === s).length}`).join(' · ')}</summary>
+                <ul className="mt-2 max-h-48 overflow-auto text-xs text-vs-mute space-y-0.5">
+                  {[...plan].map(([e, s]) => <li key={e} className="flex justify-between gap-3"><span className="break-all">{e}</span><b className="text-vs-text shrink-0">Set {s}</b></li>)}
+                </ul>
+              </details>
             )}
             {mode === 'public' && (
               <p className="text-xs text-vs-mute">Every signed-in student sees it while it is open, also those who sign up later.</p>
@@ -290,7 +393,7 @@ export default function AssignForm({ projects, rows, sebConfigs, hasDuringColumn
           ) : <div className="text-vs-mute">Fill in what, who and when.</div>}
           {already > 0 && (
             <div className="text-warn text-xs">
-              {mode === 'public' ? 'Everyone has' : `${already} of them ${already === 1 ? 'has' : 'have'}`} this project already: no second copy, the times and rules are changed to these. Their work is kept.
+              {mode === 'public' ? 'Everyone has' : `${already} of them ${already === 1 ? 'has' : 'have'}`} this {chosen ? 'exam already: they keep their set' : 'project already: no second copy'}, the times and rules are changed to these. Their work is kept.
             </div>
           )}
         </div>

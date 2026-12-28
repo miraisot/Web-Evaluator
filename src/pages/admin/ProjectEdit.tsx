@@ -13,6 +13,7 @@ import TryQuestion from '../../components/exam/TryQuestion'
 import QuizBuilder from '../../components/QuizBuilder'
 import type { FileMap, Project, ProjectAsset, Quiz, QuizKey } from '../../lib/types'
 import { projectTypeLabel, projectTypePill } from '../../lib/types'
+import { setLabel } from '../../lib/exams'
 import { cleanKey, emptyQuiz, normalizeQuiz, validateQuiz } from '../../lib/quiz'
 
 function AssetTree({ assets, onRemove }: { assets: ProjectAsset[]; onRemove: (a: ProjectAsset) => void }) {
@@ -72,6 +73,7 @@ function AssetTree({ assets, onRemove }: { assets: ProjectAsset[]; onRemove: (a:
 export default function ProjectEdit() {
   const { id } = useParams()
   const [project, setProject] = useState<Project | null>(null)
+  const [examTitle, setExamTitle] = useState('') // of the exam this question belongs to
   const [files, setFiles] = useState<FileMap>({})
   const [active, setActive] = useState('index.html')
   const [assets, setAssets] = useState<ProjectAsset[]>([])
@@ -104,6 +106,8 @@ export default function ProjectEdit() {
       ])
       if (!p) { setLoadError('this project no longer exists.'); return }
       setProject(p as Project)
+      const exam = (p as Project).exam_id
+      if (exam) setExamTitle((await withRetry(() => supabase.from('exams').select('title').eq('id', exam).single()) as { title: string }).title)
       setFiles((p as Project).starter_files || {})
       if ((p as Project).project_type === 'quiz') {
         setQuiz(normalizeQuiz((p as Project).quiz))
@@ -351,13 +355,19 @@ export default function ProjectEdit() {
   return (
     <div className="space-y-6">
       <div className="sticky top-0 z-20 -mx-2 px-2 py-2 bg-vs-bg flex flex-wrap items-center gap-3">
-        <Link to="/admin/projects" state={BACK} className="text-vs-mute hover:text-vs-text text-sm">← Projects</Link>
-        <h2 className="font-semibold">{project.title}</h2>
+        {project.exam_id && examTitle ? (<>
+          <Link to={`/admin/exams/${project.exam_id}`} state={BACK} className="text-vs-mute hover:text-vs-text text-sm">← {setLabel(examTitle, project.exam_set)}</Link>
+          <h2 className="font-semibold">Q{project.question_no} · {project.title}</h2>
+        </>) : (<>
+          <Link to="/admin/projects" state={BACK} className="text-vs-mute hover:text-vs-text text-sm">← Projects</Link>
+          <h2 className="font-semibold">{project.title}</h2>
+        </>)}
         <span className={`text-[10px] px-1.5 py-0.5 rounded uppercase tracking-wide ${projectTypePill(project.project_type)}`}>
           {projectTypeLabel(project.project_type)}
         </span>
         {project.project_type !== 'quiz' && <button className="btn-ghost ml-auto" onClick={() => setTrying(true)}>Try as a student</button>}
-        <Link className={`btn-ghost ${project.project_type === 'quiz' ? 'ml-auto' : ''}`} to={`/admin/assignments?assign=${project.id}`}>Assign to students</Link>
+        {/* A question of an exam is assigned with its whole set. */}
+        <Link className={`btn-ghost ${project.project_type === 'quiz' ? 'ml-auto' : ''}`} to={`/admin/assignments?assign=${project.exam_id ?? project.id}`}>Assign {project.exam_id ? 'the exam' : 'to students'}</Link>
         <button className="btn" onClick={save} disabled={saving}>{saving ? 'Saving…' : 'Save'}</button>
       </div>
 

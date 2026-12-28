@@ -40,6 +40,12 @@ npm run dev              # http://localhost:5173
 **Admin** (`/admin`):
 
 - **Projects** — create a project with a title and problem statement.
+- **Exams with sets** — **New exam with sets** (on the Projects page) makes one
+  exam with Sets A, B, C… and the same number of questions in each. The exam's
+  page adds, orders, copies and removes sets and questions; a question can be an
+  HTML, React or quiz one. A question is still a row in `projects`, with its
+  place in `exam_id`, `exam_set` and `question_no`, so grading, attendance and
+  backups work as for a single project.
 - **Project edit** — tweak starter files (`index.html`, `styles.css`,
   `script.js`, or any extra file you add) in an embedded Monaco editor, and
   upload asset library files (images, fonts, JSON). Students reference them
@@ -48,11 +54,15 @@ npm run dev              # http://localhost:5173
   test** asks what, who (emails, campus + batch, or everyone), when and under
   which exam rules. A card changes times and rules in place, adds students,
   shows or hides marks, and removes the test (students' work goes with it, so
-  the page says how much there is and asks for the word DELETE).
+  the page says how much there is and asks for the word DELETE). For an exam
+  with sets, enter the students of each set, or give one list (or campus +
+  batch) and the sets are shared out evenly. A student has one set of an exam.
 - **Submissions** — grouped by test, newest first. Open one for the code, a
   live preview and the marks. **Grade** covers everyone without a grade;
   **Regrade all** grades everyone again and can put the old grades back until
   the browser tab is closed. Grading goes on while you use other admin pages.
+  An exam with sets shows one line per student with the marks of Q1, Q2, … and
+  the total; **Mark list** exports the same.
 - A question's page has **Try as a student**: exactly what students get, with
   unsaved changes, and nothing is stored.
 - **Students** — find a student and set a temporary password (no email
@@ -66,6 +76,8 @@ npm run dev              # http://localhost:5173
 - Click **Open** during the window → the question on the left, the code on
   the right with a tab per file (HTML, CSS, JS) and the output with its console
   below. **Run** (Ctrl + Enter) at the top runs the code, **Submit** hands it in. Work is auto-saved to `localStorage` as you type.
+- An exam with several questions is one entry ("JU End Sem · Set D"): the
+  questions are tabs, with one clock, one start and one **Submit** for all.
 - **Exams** (open for 12 hours or less, or with attendance, camera or Safe Exam
   Browser, or outside the "Assignments" category; see `isExamTest`) run in full
   screen. Outside it the exam is covered and

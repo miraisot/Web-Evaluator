@@ -1,5 +1,6 @@
 import { supabase } from './supabase'
 import { withRetry } from './retry'
+import { fetchAll } from './fetchAll'
 
 // Removing an assignment or a project also deletes the students' work for it,
 // for good. So the work is counted first, and the admin is told the number.
@@ -29,4 +30,17 @@ export function confirmRemoval(what: string, work: { submitted: number; drafts: 
   if (!work.submitted && !work.drafts) return confirm(`${running}Remove ${what}? No student has any work in it yet.`)
   const lost = [work.submitted && `${work.submitted} submission(s) with their marks`, work.drafts && `${work.drafts} saved draft(s)`].filter(Boolean).join(' and ')
   return prompt(`${running}Remove ${what}?\n\nThis also deletes ${lost}, for good.\n\nType DELETE to continue.`)?.trim().toUpperCase() === 'DELETE'
+}
+
+/** The same for whole projects: everything assigned from them goes too. Throws if it can't be checked. */
+export async function confirmProjectRemoval(projectIds: string[], what: string): Promise<boolean> {
+  type A = { id: string; starts_at: string; ends_at: string }
+  const list: A[] = []
+  for (let i = 0; i < projectIds.length; i += 100) {
+    list.push(...await fetchAll<A>((from, to) => supabase.from('assignments').select('id, starts_at, ends_at')
+      .in('project_id', projectIds.slice(i, i + 100)).order('id').range(from, to)))
+  }
+  const now = Date.now()
+  const live = list.some(a => new Date(a.starts_at).getTime() <= now && now <= new Date(a.ends_at).getTime())
+  return confirmRemoval(`${what}${list.length ? ` and its ${list.length} assignment(s)` : ''}`, await countWork(list.map(a => a.id)), live)
 }

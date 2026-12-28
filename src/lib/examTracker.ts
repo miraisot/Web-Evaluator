@@ -15,12 +15,16 @@ import { repeatEvery } from './timers'
 
 type MonacoEditor = Parameters<OnMount>[0]
 type Detail = Record<string, string | number | boolean>
-interface TrackedEvent { kind: string; at: string; detail: Detail }
+/** `a` = the assignment it belongs to; missing in events kept by an older version of this page. */
+interface TrackedEvent { kind: string; at: string; detail: Detail; a?: string }
 
 export interface ExamTracker {
   /** Hook the Monaco editor (large inserts, copies made inside the editor). */
   attachEditor(editor: MonacoEditor): void
-  /** Log an event from elsewhere (camera proctoring) through the same queue. */
+  /** Exams with several questions: what follows belongs to this one. */
+  setQuestion(assignmentId: string): void
+  /** Log an event from elsewhere (camera proctoring) through the same queue.
+   *  It belongs to the exam as a whole: `opts.assignmentId`. */
   record(kind: string, detail?: Detail): void
   /** Full screen was left (true) or is back (false). `own`: their page's pop-up closed it. */
   setOutOfFullScreen(out: boolean, own?: boolean): void
@@ -40,6 +44,7 @@ const SAMPLE_CHARS = 1_500
 const norm = (s: string) => s.replace(/\s+/g, ' ').trim()
 
 export function startExamTracker(opts: {
+  /** With several questions: the first one, for what belongs to the whole exam. */
   assignmentId: string
   /** Whose events these are: what a reload cut off is kept for them only. */
   studentId?: string
@@ -79,21 +84,26 @@ export function startExamTracker(opts: {
   let stopped = false
   const disposers: (() => void)[] = []
 
-  const push = (kind: string, detail: Detail = {}) => {
+  let question = opts.assignmentId
+  const started = new Set<string>()
+  const push = (kind: string, detail: Detail = {}, a = question) => {
     if (stopped) return
     if (queue.length >= 500) queue.shift()
-    queue.push({ kind, at: new Date().toISOString(), detail })
+    queue.push({ kind, at: new Date().toISOString(), detail, a })
   }
 
   let flushing = false
   let sending: TrackedEvent[] = []
-  /** Sends up to 100 queued events. False = the server didn't take them
+  /** Sends up to 100 queued events of one question. False = the server didn't take them
    *  (they go back to the front of the queue and are retried later). */
   async function flush(): Promise<boolean> {
     if (flushing || !queue.length) return true
     flushing = true
-    const batch = sending = queue.splice(0, 100)
-    const { error } = await supabase.rpc('log_client_events', { p_assignment: opts.assignmentId, p_events: batch })
+    const a = queue[0].a ?? opts.assignmentId
+    let n = 1
+    while (n < 100 && n < queue.length && (queue[n].a ?? opts.assignmentId) === a) n++
+    const batch = sending = queue.splice(0, n)
+    const { error } = await supabase.rpc('log_client_events', { p_assignment: a, p_events: batch.map(({ kind, at, detail }) => ({ kind, at, detail })) })
     if (error) queue.unshift(...batch.slice(0, Math.max(0, 500 - queue.length))) // retry later
     sending = []
     flushing = false
@@ -240,7 +250,12 @@ export function startExamTracker(opts: {
   // Every 30–40 s (jitter spreads many students out); after failures it waits
   // longer (60 s, 120 s) instead of retrying into a struggling server. Events
   // wait in the queue meanwhile, and submit / page close still send them.
-  const stopFlushing = repeatEvery(flush, { baseMs: FLUSH_MS, jitterMs: 10_000, maxMs: 120_000 })
+  const flushAll = async () => {
+    // One request per question worked on since the last time, usually one.
+    for (let i = 0; i < 10 && queue.length; i++) if (!(await flush())) return false
+    return true
+  }
+  const stopFlushing = repeatEvery(flushAll, { baseMs: FLUSH_MS, jitterMs: 10_000, maxMs: 120_000 })
   const closeOff = () => { markBack(); if (keys > 0) push('activity', { keys }); keys = 0 }
   const onPageHide = () => {
     closeOff()
@@ -263,7 +278,12 @@ export function startExamTracker(opts: {
   // Start marker (lets the admin tell "no events" from "not tracked") + screens.
   const isExtended = () => (window.screen as Screen & { isExtended?: boolean }).isExtended === true
   let extended = isExtended()
-  push('tracker_started', { screens: extended ? 2 : 1, width: window.screen.width, height: window.screen.height })
+  const start = () => {
+    if (started.has(question)) return
+    started.add(question)
+    push('tracker_started', { screens: extended ? 2 : 1, width: window.screen.width, height: window.screen.height })
+  }
+  start()
   if (extended) push('multi_screen', { screens: 2 })
   // A screen plugged in mid-exam: re-check every 5 s, log each time one appears.
   const screenTimer = setInterval(() => {
@@ -275,7 +295,14 @@ export function startExamTracker(opts: {
   void flush()
 
   return {
-    record(kind, detail = {}) { push(kind, detail) },
+    setQuestion(assignmentId) {
+      if (assignmentId === question) return
+      if (keys > 0) push('activity', { keys })
+      keys = 0
+      question = assignmentId
+      start()
+    },
+    record(kind, detail = {}) { push(kind, detail, opts.assignmentId) },
     setOutOfFullScreen(out, own = false) {
       if (out && own) return
       if (out && !outOfFullScreen) { outOfFullScreen = leftFullScreen = true; markAway() }
@@ -310,7 +337,7 @@ export function startExamTracker(opts: {
       markBack()
       if (keys > 0) push('activity', { keys })
       keys = 0
-      for (let i = 0; i < 5 && queue.length; i++) {
+      for (let i = 0; i < 15 && queue.length; i++) {
         while (flushing) await new Promise(r => setTimeout(r, 50))
         const before = queue.length
         await flush()
@@ -319,7 +346,7 @@ export function startExamTracker(opts: {
     },
     stop() {
       closeOff()
-      void flush()
+      void flushAll()
       stopped = true
       disposers.splice(0).forEach(d => d())
     },

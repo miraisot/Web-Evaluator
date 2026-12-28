@@ -16,6 +16,7 @@ const ExamDone = lazy(() => import('./pages/ExamDone'))
 const AdminLayout = lazy(() => import('./pages/admin/AdminLayout'))
 const Projects = lazy(() => import('./pages/admin/Projects'))
 const ProjectEdit = lazy(() => import('./pages/admin/ProjectEdit'))
+const ExamEdit = lazy(() => import('./pages/admin/ExamEdit'))
 const Assignments = lazy(() => import('./pages/admin/Assignments'))
 const Submissions = lazy(() => import('./pages/admin/Submissions'))
 const SubmissionView = lazy(() => import('./pages/admin/SubmissionView'))
@@ -95,6 +96,7 @@ export default function App() {
           <Route index element={<Navigate to="assignments" replace />} />
           <Route path="projects" element={<Projects />} />
           <Route path="projects/:id" element={<ProjectEdit />} />
+          <Route path="exams/:id" element={<ExamEdit />} />
           <Route path="assignments" element={<Assignments />} />
           <Route path="submissions" element={<Submissions />} />
           <Route path="submissions/:id" element={<SubmissionRoute />} />

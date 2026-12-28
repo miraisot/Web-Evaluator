@@ -13,6 +13,7 @@ import FileTree from '../../components/FileTree'
 import Preview from '../../components/Preview'
 const ReactPreview = lazy(() => import('../../components/ReactPreview'))
 import QuizReview from '../../components/QuizReview'
+import { byPlace, setLabel, TITLE_SELECT, type Titled } from '../../lib/exams'
 import type { Evaluation, Profile, ProjectAsset, ProjectType, Submission } from '../../lib/types'
 import { rubricFor } from '../../lib/types'
 import { gradeSubmission } from '../../lib/aiGrade'
@@ -20,11 +21,24 @@ import { useGradingRun } from '../../lib/gradingRun'
 import { usePageState } from '../../lib/pageState'
 import { askGradingInstructions } from '../../components/askGradingInstructions'
 
+/** The same student's work for the questions of one exam. */
+interface Part { id: string; evaluation: Pick<Evaluation, 'total' | 'max_total' | 'pending_manual'> | null; project: Titled }
+async function loadParts(r: Row): Promise<Part[]> {
+  const { exam_id, exam_set } = r.assignment.project
+  if (!exam_id) return []
+  const data = await withRetry(() => supabase.from('submissions')
+    .select('id, evaluation:evaluations(total, max_total, pending_manual), assignment:assignments!inner(project:projects!inner(title, exam_id, exam_set, question_no))')
+    .eq('student_id', r.student_id).eq('assignment.project.exam_id', exam_id).eq('assignment.project.exam_set', exam_set!))
+  return ((data ?? []) as unknown as { id: string; evaluation: Part['evaluation'] | Part['evaluation'][]; assignment: { project: Titled } }[])
+    .map(s => ({ id: s.id, project: s.assignment.project, evaluation: Array.isArray(s.evaluation) ? s.evaluation[0] ?? null : s.evaluation }))
+    .sort((a, b) => byPlace(a.project, b.project))
+}
+
 type Row = Submission & {
   assignment: {
     assignee_email: string
     project_id: string
-    project: { title: string; project_type?: ProjectType }
+    project: Titled & { project_type?: ProjectType }
   }
   student: Profile | null
 }
@@ -35,6 +49,7 @@ export default function SubmissionView() {
   const [row, setRow] = useState<Row | null>(null)
   const [assets, setAssets] = useState<ProjectAsset[]>([])
   const [active, setActive] = useState('index.html')
+  const [parts, setParts] = useState<Part[]>([])
   const [missing, setMissing] = useState(false)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [reloadKey, setReloadKey] = useState(0)
@@ -66,7 +81,7 @@ export default function SubmissionView() {
       const [data, ev] = await Promise.all([
         withRetry(() => supabase
           .from('submissions')
-          .select('*, assignment:assignments(assignee_email, project_id, project:projects(title, project_type)), student:profiles(*)')
+          .select('*, assignment:assignments(assignee_email, project_id, project:projects(project_type, ' + TITLE_SELECT + ')), student:profiles(*)')
           .eq('id', id)
           .maybeSingle()),
         withRetry(() => supabase.from('evaluations').select('*').eq('submission_id', id).maybeSingle()),
@@ -75,6 +90,7 @@ export default function SubmissionView() {
       const r = data as unknown as Row
       const a = await withRetry(() => supabase.from('project_assets').select('*').eq('project_id', r.assignment.project_id))
       setRow(r)
+      loadParts(r).then(setParts).catch(() => setParts([])) // only links: grading works without them
       const names = Object.keys(r.files || {})
       const preferred = r.assignment.project.project_type === 'react'
         ? ['src/App.jsx', 'src/App.tsx', 'App.jsx', 'App.tsx']
@@ -193,7 +209,9 @@ export default function SubmissionView() {
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
         <Link to="/admin/submissions" state={BACK} className="text-vs-mute hover:text-vs-text">← Submissions</Link>
-        <span className="font-semibold">{row.assignment.project.title}</span>
+        {row.assignment.project.exam
+          ? <span className="font-semibold">{setLabel(row.assignment.project.exam.title, row.assignment.project.exam_set)} · Q{row.assignment.project.question_no} · {row.assignment.project.title}</span>
+          : <span className="font-semibold">{row.assignment.project.title}</span>}
         {row.student?.full_name && <span>{row.student.full_name}</span>}
         {row.student?.uid && <span className="text-vs-mute font-mono">UID: {row.student.uid}</span>}
         <span className="text-vs-mute font-mono">{row.student?.email || row.assignment.assignee_email}</span>
@@ -218,6 +236,21 @@ export default function SubmissionView() {
           </nav>
         )}
       </div>
+
+      {parts.length > 1 && (
+        <nav className="flex flex-wrap items-center gap-2 text-xs" aria-label="Questions of this student">
+          {parts.map(p => {
+            const e = p.id === row.id ? evalRow : p.evaluation, on = p.id === row.id
+            return (
+              <Link key={p.id} to={`/admin/submissions/${p.id}`} title={p.project.title} aria-current={on ? 'page' : undefined}
+                className={`rounded border px-2.5 py-1 ${on ? 'border-vs-accent bg-vs-accent/15' : 'border-vs-border text-vs-mute hover:text-vs-text'}`}>
+                <b>Q{p.project.question_no}</b> {e ? `${e.total}/${e.max_total}` : 'not graded'}
+              </Link>
+            )
+          })}
+          {parts[0].id !== row.id && <span className="text-vs-mute">Camera photos of the whole exam are with Q{parts[0].project.question_no}.</span>}
+        </nav>
+      )}
 
       {row.assignment.project.project_type === 'quiz' ? (
         <QuizReview

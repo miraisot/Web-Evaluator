@@ -29,7 +29,7 @@ export default function AdminLayout() {
         <div className="contents lg:flex lg:items-center lg:gap-6">
           <BrandLogo label="Mirai Evaluation · Admin" />
           <nav className="order-last lg:order-none w-full lg:w-auto flex items-center gap-1 overflow-x-auto">
-            <NavLink to="/admin/projects" className={tab}>Projects</NavLink>
+            <NavLink to="/admin/projects" className={({ isActive }) => tab({ isActive: isActive || pathname.startsWith('/admin/exams/') })}>Projects</NavLink>
             <NavLink to="/admin/assignments" className={tab}>Assigned tests</NavLink>
             <NavLink to="/admin/submissions" className={tab}>Submissions</NavLink>
             <NavLink to="/admin/students" className={tab}>Students</NavLink>

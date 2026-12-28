@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { repeatEvery } from '../lib/timers'
 import { toast } from '../lib/toast'
 import { LoadError } from './ListStates'
+import { fullTitle, TITLE_SELECT, type Titled } from '../lib/exams'
 import { supabase } from '../lib/supabase'
 import { assessRisk, RISK_BADGE, type CodeGrowth, type IntegritySummary, type SnapshotStats } from '../lib/integrity'
 import CameraEvidence from './CameraEvidence'
@@ -20,7 +21,7 @@ export interface ExamEventRow {
   created_at: string
   assignment_id: string | null
   student: { email: string; full_name: string | null; uid: string | null } | null
-  assignment: { project: { title: string } | null } | null
+  assignment: { project: Titled | null } | null
 }
 
 interface SessionRow {
@@ -32,7 +33,7 @@ interface SessionRow {
   end_reason: string | null
   ip: string | null
   student: { email: string; full_name: string | null } | null
-  assignment: { project: { title: string } | null } | null
+  assignment: { project: Titled | null } | null
 }
 
 export const EVENT_LABELS: Record<string, { label: string; tone: 'bad' | 'warn' | 'ok' }> = {
@@ -133,8 +134,8 @@ export function eventLabel(kind: string) {
   return EVENT_LABELS[kind] || { label: kind, tone: 'warn' as const }
 }
 
-const EVENT_SELECT = 'id, kind, detail, ip, user_agent, created_at, assignment_id, student:profiles(email, full_name, uid), assignment:assignments(project:projects(title))'
-const SESSION_SELECT = 'id, status, started_at, last_seen_at, ended_at, end_reason, ip, student:profiles(email, full_name), assignment:assignments(project:projects(title))'
+const EVENT_SELECT = 'id, kind, detail, ip, user_agent, created_at, assignment_id, student:profiles(email, full_name, uid), assignment:assignments(project:projects(' + TITLE_SELECT + '))'
+const SESSION_SELECT = 'id, status, started_at, last_seen_at, ended_at, end_reason, ip, student:profiles(email, full_name), assignment:assignments(project:projects(' + TITLE_SELECT + '))'
 
 export default function ExamActivity({ assignmentId, studentId }: { assignmentId?: string; studentId?: string }) {
   const scoped = Boolean(assignmentId && studentId)
@@ -242,7 +243,7 @@ export default function ExamActivity({ assignmentId, studentId }: { assignmentId
                     return (
                       <tr key={s.id} className="border-t border-vs-border">
                         <td className="py-1 pr-3 font-mono">{s.student?.email}</td>
-                        {!scoped && <td className="pr-3">{s.assignment?.project?.title}</td>}
+                        {!scoped && <td className="pr-3">{fullTitle(s.assignment?.project)}</td>}
                         <td className={`pr-3 ${s.status === 'active' ? (stale ? 'text-warn' : 'text-ok') : 'text-vs-mute'}`}>
                           {s.status === 'active' ? (stale ? 'active (not responding)' : 'active') : `${s.status}${s.end_reason ? ` · ${s.end_reason}` : ''}`}
                         </td>
@@ -285,7 +286,7 @@ export default function ExamActivity({ assignmentId, studentId }: { assignmentId
                       <tr key={e.id} className="border-t border-vs-border align-top">
                         <td className="py-1 pr-3 whitespace-nowrap">{new Date(e.created_at).toLocaleString()}</td>
                         {!scoped && <td className="pr-3 font-mono">{e.student?.email}{e.student?.uid ? ` · ${e.student.uid}` : ''}</td>}
-                        {!scoped && <td className="pr-3">{e.assignment?.project?.title}</td>}
+                        {!scoped && <td className="pr-3">{fullTitle(e.assignment?.project)}</td>}
                         <td className={`pr-3 ${toneClass[toneOf(e)]}`}>{labelOf(e)}</td>
                         <td className="pr-3 max-w-[360px]"><EventDetail e={e} /></td>
                         <td className="pr-3 font-mono">{e.ip}</td>
