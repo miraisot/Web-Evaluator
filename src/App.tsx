@@ -1,11 +1,13 @@
 import { lazy, Suspense } from 'react'
 import { Routes, Route, Navigate, useParams } from 'react-router-dom'
-import { AuthProvider, useAuth } from './lib/auth'
+import { AuthProvider, mustChangePassword, useAuth } from './lib/auth'
+import { toast } from './lib/toast'
 import { supabaseConfigured } from './lib/supabase'
 import Toaster from './components/Toaster'
 import ScrollMemory from './components/ScrollMemory'
 import Login from './pages/Login'
 const TwoFactorPrompt = lazy(() => import('./components/TwoFactor').then(m => ({ default: m.TwoFactorPrompt })))
+const NewPasswordForm = lazy(() => import('./components/NewPasswordForm'))
 const ResetPassword = lazy(() => import('./pages/ResetPassword'))
 const Home = lazy(() => import('./pages/Home'))
 const Solve = lazy(() => import('./pages/Solve'))
@@ -18,10 +20,11 @@ const Assignments = lazy(() => import('./pages/admin/Assignments'))
 const Submissions = lazy(() => import('./pages/admin/Submissions'))
 const SubmissionView = lazy(() => import('./pages/admin/SubmissionView'))
 const ExamSecurity = lazy(() => import('./pages/admin/ExamSecurity'))
+const Students = lazy(() => import('./pages/admin/Students'))
 const System = lazy(() => import('./pages/admin/System'))
 
 function Protected({ children, admin }: { children: JSX.Element; admin?: boolean }) {
-  const { session, profile, loading, unreachable, needsCode, refreshTwoFactor } = useAuth()
+  const { session, profile, loading, unreachable, needsCode, refreshTwoFactor, signOut } = useAuth()
   if (loading) {
     return unreachable
       ? <div className="p-8 text-warn" role="alert">Can't reach the server. Trying again every few seconds; check your connection.</div>
@@ -29,6 +32,16 @@ function Protected({ children, admin }: { children: JSX.Element; admin?: boolean
   }
   if (!session) return <Navigate to="/login" replace />
   if (needsCode) return <TwoFactorPrompt onDone={refreshTwoFactor} />
+  if (mustChangePassword(session)) {
+    return (
+      <NewPasswordForm title="Choose your own password" onDone={() => toast.success('Password changed. Use it from now on.')}>
+        <p className="text-sm text-vs-mute">
+          You signed in with a temporary password. Choose a new one that only you know.{' '}
+          <button type="button" className="text-vs-accent hover:underline" onClick={() => void signOut()}>Sign out</button>
+        </p>
+      </NewPasswordForm>
+    )
+  }
   if (admin && profile?.role !== 'admin') return <Navigate to="/" replace />
   return children
 }
@@ -85,6 +98,7 @@ export default function App() {
           <Route path="assignments" element={<Assignments />} />
           <Route path="submissions" element={<Submissions />} />
           <Route path="submissions/:id" element={<SubmissionRoute />} />
+          <Route path="students" element={<Students />} />
           <Route path="exam-security" element={<ExamSecurity />} />
           <Route path="system" element={<System />} />
         </Route>

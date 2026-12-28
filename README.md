@@ -53,6 +53,10 @@ npm run dev              # http://localhost:5173
   live preview and the marks. **Grade** covers everyone without a grade;
   **Regrade all** grades everyone again and can put the old grades back until
   the browser tab is closed. Grading goes on while you use other admin pages.
+- **Students** — find a student and set a temporary password (no email
+  needed). It is shown once; at the next sign-in they choose their own. Admins
+  and placement-portal staff are refused. Needs the edge function
+  `reset-student-password`.
 
 **Student** (`/`):
 

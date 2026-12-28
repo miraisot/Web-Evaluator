@@ -7,6 +7,9 @@ import { resetGrading } from './gradingRun'
 import { sleep, withRetry } from './retry'
 import type { Profile } from './types'
 
+/** Signed in with a temporary password from an admin: their own comes first. */
+export const mustChangePassword = (s: Session | null) => s?.user.user_metadata?.must_change_password === true
+
 interface AuthCtx {
   session: Session | null
   profile: Profile | null
@@ -59,7 +62,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const { data: sub } = supabase.auth.onAuthStateChange((event, s) => {
       if (event === 'SIGNED_IN' || event === 'SIGNED_OUT' || event === 'USER_UPDATED') {
         setSession(prev => {
-          if (prev?.user.id === s?.user.id) return prev
+          if (prev?.user.id === s?.user.id && mustChangePassword(prev) === mustChangePassword(s)) return prev
           return s
         })
         if (event !== 'USER_UPDATED' && s?.user.id !== lastUser.current) { lastUser.current = s?.user.id; forgetPages(); resetGrading() }

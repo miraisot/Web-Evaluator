@@ -1,3 +1,4 @@
+import { functionError } from './functionError'
 import { supabase } from './supabase'
 
 export type GradeResult = {
@@ -29,19 +30,7 @@ export async function gradeSubmission(opts: {
   const { data, error } = await supabase.functions.invoke('grade-submission', {
     body: { submission_id: opts.submissionId, graded_by: opts.gradedBy ?? null, force: opts.force ?? false, instructions: opts.instructions || undefined },
   })
-  if (error) {
-    const err: Error & { status?: number; retryAfterMs?: number } = new Error(error.message || 'Grade function failed')
-    const ctx = (error as unknown as { context?: Response }).context
-    if (ctx?.status) {
-      err.status = ctx.status
-      const wait = Number(ctx.headers.get('retry-after'))
-      if (wait > 0) err.retryAfterMs = Math.min(wait, 120) * 1000
-      // The function says what went wrong; supabase-js only says "non-2xx".
-      const reason = await ctx.json().then((b: { error?: string }) => b?.error, () => undefined)
-      if (reason) err.message = reason
-    }
-    throw err
-  }
+  if (error) throw await functionError(error, 'Grade function failed')
   const body = data as { ok?: boolean; error?: string; status?: number; total?: number; max_total?: number; scores?: Record<string, number>; feedback_by_criterion?: Record<string, string>; pending_manual?: number; ai_graded?: number }
   if (!body?.ok) {
     const err: Error & { status?: number } = new Error(body?.error || 'Grade function returned no ok')

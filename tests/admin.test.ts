@@ -1,6 +1,7 @@
 // Admin pages: one test instead of a row per student, and safe regrading.
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { dayLabel, groupTests, localDay, type AssignmentRow } from '../src/lib/testGroups'
+import { matches } from '../src/pages/admin/Students'
 
 const h = vi.hoisted(() => ({ grades: new Map<string, Record<string, unknown>>(), grade: vi.fn(), failRead: false, v: 0 }))
 vi.mock('../src/lib/aiGrade', () => ({ gradeSubmission: h.grade }))
@@ -130,4 +131,10 @@ describe('regrading', () => {
     expect(h.grade).toHaveBeenCalledTimes(1)
     expect(gradingNow()).toMatchObject({ total: 0, undoable: 0 })
   })
+})
+
+it('finds a student by any mix of name, email, UID and campus', () => {
+  const s = { id: '1', email: 'asha.k@x.test', full_name: 'Asha Kumar', uid: 'JU-042', campus: 'JU' as const, semester: '1', section: 'B' }
+  for (const q of ['', 'asha', 'KUMAR asha', 'ju-042', 'asha ju', 'section b', ' x.test ']) expect(matches(s, q), q).toBe(true)
+  for (const q of ['asha rgib', 'ashaa', 'section c']) expect(matches(s, q), q).toBe(false)
 })

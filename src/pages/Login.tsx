@@ -29,7 +29,7 @@ function friendlySignInError(error: { message: string; status?: number }): strin
 /** Supabase could not send the email: its limit was reached, or the email service refused it. */
 function emailError(message: string): string {
   return /sending|smtp|rate|limit/i.test(message)
-    ? 'We could not send the email right now. Wait a few minutes and try again, or ask your teacher for help.'
+    ? 'We could not send the email right now. Wait a few minutes and try again, or ask your teacher for a temporary password.'
     : message
 }
 
