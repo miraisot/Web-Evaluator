@@ -60,7 +60,13 @@ function fmt(v,d,seen){
 }
 function send(msg){try{parent.postMessage(msg,'*')}catch(e){}}
 var errs=0;
-function post(level,args){
+// Every place named in an error's stack, innermost first; the parent picks the student's.
+function places(err,first){
+  var out=first?[first]:[],re=/(about:srcdoc|blob:[^\\s()]+?):(\\d+):\\d+/g,m,s=String(err&&err.stack||'').slice(0,5000);
+  while((m=re.exec(s)))out.push({url:m[1],line:+m[2]});
+  return out;
+}
+function post(level,args,where){
   // Errors get their own allowance so a flood of logs never hides them.
   var isErr=level==='error'&&errs<50;
   if(sent>=MAX&&!isErr)return;
@@ -68,7 +74,7 @@ function post(level,args){
   var parts=[];
   for(var i=0;i<args.length;i++){try{parts.push(fmt(args[i],0,[]))}catch(e){parts.push(String(args[i]))}}
   if(!isErr&&sent>=MAX){level='warn';parts=['Too many console messages: only the first '+MAX+' are shown.'];}
-  send({__examConsole:RUN,level:level,text:parts.join(' ')});
+  send({__examConsole:RUN,level:level,text:parts.join(' '),places:where});
 }
 ['log','info','warn','error','debug'].forEach(function(m){
   var o=console[m];
@@ -78,10 +84,27 @@ var oc=console.clear;
 console.clear=function(){sent=0;errs=0;send({__examConsole:RUN,level:'clear'});if(oc)return oc.call(console)};
 window.addEventListener('error',function(e){
   if(e.target&&e.target!==window)return;
-  post('error',[e.message||(e.error?fmt(e.error,0,[]):'Script error')]);
+  if(/^Script error\\.?$/.test(e.message||'')){
+    // The browser hid the details (Safari's engine, or a script from another site).
+    var cs=document.currentScript,f=cs&&cs.getAttribute('data-src');
+    post('error',[f?'There is an error in '+f+'. This browser does not show the details.'
+      :'There is an error, but this browser does not show the details. Check the onclick="..." and similar attributes in index.html: is the function name spelled the same as in your script?']);
+    return;
+  }
+  post('error',[e.message||(e.error?fmt(e.error,0,[]):'Script error')],places(e.error,{url:e.filename,line:e.lineno}));
 });
+// A blocked blob (src/lib/scriptLines.ts): run the code inside the page instead.
+window.__previewInline=function(el){
+  var code=parent.__previewCode&&parent.__previewCode(el.src),f=el.getAttribute('data-src');
+  if(code==null)return;
+  try{new Function(code)}catch(x){
+    var first=1;try{new Function('@')}catch(y){first=y.line||1}
+    post('error',[x],x.line?[{url:f,line:x.line-first+1}]:[]);return;
+  }
+  var s=document.createElement('script');s.setAttribute('data-src',f);s.text=code;el.parentNode.insertBefore(s,el.nextSibling);
+};
 window.addEventListener('unhandledrejection',function(e){
-  post('error',['Uncaught (in promise) '+fmt(e.reason,0,[])]);
+  post('error',['Uncaught (in promise) '+fmt(e.reason,0,[])],places(e.reason));
 });
 })();<\/script>`
 }
