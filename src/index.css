@@ -100,7 +100,8 @@ input, select, textarea, button { font-family: inherit; }
 .prose-md strong      { @apply font-semibold text-white; }
 .prose-md input[type="checkbox"] { @apply mr-1.5 align-middle; }
 
-/* Larger reader variant used by the Expand modal */
+/* Larger variant, for the question next to the editor */
+.prose-md-lg > :first-child { margin-top: 0; }
 .prose-md-lg             { @apply text-[15px] leading-[1.75] text-vs-text; }
 .prose-md-lg h1          { @apply text-2xl font-bold mt-6 mb-3 text-white; }
 .prose-md-lg h2          { @apply text-xl font-semibold mt-6 mb-3 text-white; }

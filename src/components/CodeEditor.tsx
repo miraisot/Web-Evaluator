@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import Editor, { type OnMount } from '@monaco-editor/react'
-import { configureMonaco, ensureBundledMonaco, installJsxComment, setCodeSuggestions } from '../lib/monacoSetup'
+import { configureMonaco, EDITOR_THEME, ensureBundledMonaco, installJsxComment, setCodeSuggestions } from '../lib/monacoSetup'
 import { installTypingHelp } from '../lib/typingHelp'
 
 const langForFile = (name: string) => {
@@ -66,13 +66,13 @@ export default function CodeEditor({
   useEffect(() => { syncModelToValue() }, [file])
 
   if (!ready) {
-    return <div className="h-full grid place-items-center text-xs text-vs-mute bg-[#1e1e1e]">Loading editor…</div>
+    return <div className="h-full grid place-items-center text-xs text-vs-mute bg-vs-bg">Loading editor…</div>
   }
 
   return (
     <Editor
       height="100%"
-      theme="vs-dark"
+      theme={EDITOR_THEME}
       language={language ?? langForFile(file)}
       path={file}
       value={value}
@@ -87,7 +87,11 @@ export default function CodeEditor({
       }}
       loading={<div className="text-xs text-vs-mute">Loading editor…</div>}
       options={{
-        fontSize: 13,
+        fontSize: 14,
+        lineHeight: 22,
+        padding: { top: 12, bottom: 12 },
+        smoothScrolling: true,
+        renderLineHighlight: 'all',
         minimap: { enabled: false },
         tabSize: 2,
         wordWrap: 'on',

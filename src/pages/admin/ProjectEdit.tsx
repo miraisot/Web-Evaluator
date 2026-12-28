@@ -9,6 +9,7 @@ import { LoadError } from '../../components/ListStates'
 import { supabase } from '../../lib/supabase'
 import CodeEditor from '../../components/CodeEditor'
 import MarkdownEditor from '../../components/MarkdownEditor'
+import TryQuestion from '../../components/exam/TryQuestion'
 import QuizBuilder from '../../components/QuizBuilder'
 import type { FileMap, Project, ProjectAsset, Quiz, QuizKey } from '../../lib/types'
 import { projectTypeLabel, projectTypePill } from '../../lib/types'
@@ -293,6 +294,7 @@ export default function ProjectEdit() {
     })
   }
 
+  const [trying, setTrying] = useState(false)
   const [starterFolders, setStarterFolders] = useState<string[]>([])
 
   function cleanStarterPath(p: string) {
@@ -343,6 +345,8 @@ export default function ProjectEdit() {
 
   if (loadError) return <LoadError what="this project" message={loadError} onRetry={() => void load()} />
   if (!project) return <div className="text-vs-mute">Loading…</div>
+  // Instead of the page, not over it: both editors would share one copy of each file.
+  if (trying) return <TryQuestion project={{ ...project, starter_files: files }} assets={assets} onClose={() => setTrying(false)} />
 
   return (
     <div className="space-y-6">
@@ -352,7 +356,8 @@ export default function ProjectEdit() {
         <span className={`text-[10px] px-1.5 py-0.5 rounded uppercase tracking-wide ${projectTypePill(project.project_type)}`}>
           {projectTypeLabel(project.project_type)}
         </span>
-        <Link className="btn-ghost ml-auto" to={`/admin/assignments?assign=${project.id}`}>Assign to students</Link>
+        {project.project_type !== 'quiz' && <button className="btn-ghost ml-auto" onClick={() => setTrying(true)}>Try as a student</button>}
+        <Link className={`btn-ghost ${project.project_type === 'quiz' ? 'ml-auto' : ''}`} to={`/admin/assignments?assign=${project.id}`}>Assign to students</Link>
         <button className="btn" onClick={save} disabled={saving}>{saving ? 'Saving…' : 'Save'}</button>
       </div>
 
@@ -504,7 +509,7 @@ export default function ProjectEdit() {
           <div>
             <h3 className="font-medium">Reference / documentation</h3>
             <div className="text-xs text-vs-mute mt-0.5">
-              Shown to students in the Solve sidebar under “Reference”. Stays inside the app so it works under Safe Exam Browser. Markdown supported.
+              Students find it in the “Reference” tab next to the question. Stays inside the app so it works under Safe Exam Browser. Markdown supported.
             </div>
           </div>
         </div>
@@ -521,7 +526,7 @@ export default function ProjectEdit() {
           <div>
             <h3 className="font-medium">Expected output</h3>
             <div className="text-xs text-vs-mute mt-0.5">
-              An image or screenshot of the final result. Students can reveal it with “Show expected output”.
+              An image or screenshot of the final result. Students see it in the “Expected output” tab next to the question.
             </div>
           </div>
           <div className="flex items-center gap-2">

@@ -1,9 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
 import type { FileMap, ProjectAsset } from '../lib/types'
-import HtmlConsole, { CONSOLE_MAX, consoleBridge, type ConsoleEntry } from './HtmlConsole'
+import HtmlConsole, { CONSOLE_MAX, ConsoleList, consoleBridge, type ConsoleEntry } from './HtmlConsole'
 import { guardLoops } from '../lib/loopGuard'
 import { ISOLATION_SHIM, REVIEW_SANDBOX, STUDENT_SANDBOX } from '../lib/previewIsolation'
 import { describePlace, HIDES_ERRORS, markInlineScripts, scriptsToBlobs, type ErrorPlace, type Scripts } from '../lib/scriptLines'
+
+export type PreviewView = 'page' | 'console'
+/** What the console holds, for a badge next to it. */
+export interface ConsoleState { total: number; errors: number; firstError?: string }
 
 /**
  * Live preview: builds one page from the file map and shows it in an iframe
@@ -15,10 +19,18 @@ import { describePlace, HIDES_ERRORS, markInlineScripts, scriptsToBlobs, type Er
  * `isolated` MUST be set wherever someone previews another person's code (admin
  * review): it keeps that code away from the viewer's login. See previewIsolation.ts.
  */
-export default function Preview({ files, assets, isolated = false }: {
+export default function Preview({ files, assets, isolated = false, view, onConsole, popupsInside = false, onPopup, delay = 600 }: {
   files: FileMap
   assets: ProjectAsset[]
   isolated?: boolean
+  /** Show only the page or only its console. Without it: the page, console below. */
+  view?: PreviewView
+  onConsole?: (s: ConsoleState) => void
+  /** Exams in full screen: see consoleBridge(). */
+  popupsInside?: boolean
+  onPopup?: () => void
+  /** Wait this long after a change (0 = the files only change on Run). */
+  delay?: number
 }) {
   const ref = useRef<HTMLIFrameElement>(null)
   // Console state (HTML + JS pages only; React projects use ReactPreview).
@@ -29,6 +41,13 @@ export default function Preview({ files, assets, isolated = false }: {
   const shown = useRef<{ scripts: Scripts; files: FileMap }>({ scripts: { page: '', blobs: new Map() }, files: {} })
   const [entries, setEntries] = useState<ConsoleEntry[]>([])
   const [hasJs, setHasJs] = useState(false)
+  const [alerts, setAlerts] = useState<string[]>([])
+  const tell = useRef({ onConsole, onPopup })
+  tell.current = { onConsole, onPopup }
+  useEffect(() => {
+    const errors = entries.filter(e => e.level === 'error')
+    tell.current.onConsole?.({ total: entries.length, errors: errors.length, firstError: errors[0]?.text })
+  }, [entries])
   // The frame is loaded once; until it says it is ready the page waits here.
   const latest = useRef<string | null>(null)
   const ready = useRef(false)
@@ -113,7 +132,7 @@ export default function Preview({ files, assets, isolated = false }: {
     const timer = window.setTimeout(() => {
       const run = ++runRef.current
       // The console bridge goes first so it sees every log and error.
-      const bridge = runsJs ? consoleBridge(run) + (isolated ? ISOLATION_SHIM : '') : ''
+      const bridge = runsJs || popupsInside ? consoleBridge(run, popupsInside) + (isolated ? ISOLATION_SHIM : '') : ''
       const page = !bridge ? doc
         : /<head[^>]*>/i.test(doc) ? doc.replace(/<head[^>]*>/i, h => h + bridge)
         : bridge + doc
@@ -124,12 +143,13 @@ export default function Preview({ files, assets, isolated = false }: {
       ;(window as unknown as { __previewCode: unknown }).__previewCode = (url: string) => scripts.blobs.get(url)?.code
       pending.current = []
       setEntries([])
+      setAlerts([])
       setHasJs(runsJs)
       latest.current = scripts.page
       show()
-    }, 600)
+    }, delay)
     return () => window.clearTimeout(timer)
-  }, [files, assets, isolated])
+  }, [files, assets, isolated, popupsInside, delay])
 
   // Console messages from the preview page. Only the current run of our own
   // iframe is accepted; messages are batched so a chatty page can't flood
@@ -152,6 +172,7 @@ export default function Preview({ files, assets, isolated = false }: {
       }
       // The page was left through a link or form (InsidePreview.tsx).
       if ((e.data as { __previewReload?: boolean } | null)?.__previewReload) { show(); return }
+      if ((e.data as { __previewPopup?: number } | null)?.__previewPopup) { tell.current.onPopup?.(); return }
       const d = e.data as { __examConsole?: number; level?: string; text?: unknown; places?: ErrorPlace[] } | null
       if (!d || d.__examConsole !== runRef.current) return
       if (d.level === 'clear') {
@@ -159,6 +180,7 @@ export default function Preview({ files, assets, isolated = false }: {
         setEntries([])
         return
       }
+      if (d.level === 'alert') { setAlerts(a => (a.length < 20 ? [...a, String(d.text ?? '')] : a)); return }
       const level = (['log', 'info', 'warn', 'error', 'debug'] as const).find(l => l === d.level) ?? 'log'
       pending.current.push({ id: nextId.current++, level, text: String(d.text ?? '') + describePlace(d.places, shown.current.scripts, shown.current.files) })
       if (!flushTimer) flushTimer = window.setTimeout(flush, 100)
@@ -170,7 +192,7 @@ export default function Preview({ files, assets, isolated = false }: {
   const wrapperRef = useRef<HTMLDivElement>(null)
 
   return (
-    <div ref={wrapperRef} className="w-full h-full flex flex-col bg-white">
+    <div ref={wrapperRef} className="relative w-full h-full flex flex-col bg-white">
       {frameFailed && (
         <div className="p-3 flex items-center gap-3 bg-vs-panel text-sm text-warn" role="alert">
           <span className="flex-1">The preview did not load. Your code is safe.</span>
@@ -183,9 +205,19 @@ export default function Preview({ files, assets, isolated = false }: {
         title="preview"
         src="/preview.html"
         sandbox={isolated ? REVIEW_SANDBOX : STUDENT_SANDBOX}
-        className="w-full flex-1 min-h-0 bg-white"
+        className={`w-full flex-1 min-h-0 bg-white ${view === 'console' ? 'invisible' : ''}`}
       />
-      {hasJs && (
+      {view === 'console' && <div className="absolute inset-0"><ConsoleList entries={entries} /></div>}
+      {alerts.length > 0 && (
+        <div className="absolute inset-0 bg-black/40 flex justify-center items-start p-4" role="alertdialog" aria-label="Message from your page">
+          <div className="card fade-in w-full max-w-sm !rounded-xl space-y-3 shadow-2xl">
+            <div className="text-xs text-vs-mute">Your page says</div>
+            <div className="text-sm whitespace-pre-wrap break-words max-h-40 overflow-auto">{alerts[0]}</div>
+            <div className="flex justify-end"><button autoFocus className="btn" onClick={() => setAlerts(a => a.slice(1))}>OK</button></div>
+          </div>
+        </div>
+      )}
+      {!view && hasJs && (
         <HtmlConsole
           entries={entries}
           onClear={() => { pending.current = []; setEntries([]) }}

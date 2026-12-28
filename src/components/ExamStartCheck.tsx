@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { supabase } from '../lib/supabase'
+import { canFullScreen, enterFullScreen } from '../lib/fullScreen'
+import { inSafeExamBrowser } from '../lib/seb'
 import { loadModels, openCamera, readFace, uploadStill } from '../lib/proctoring/monitor'
 
 // Shown before the exam opens.
@@ -15,7 +17,8 @@ export interface ProctoringSettings { enabled: boolean; snapshotIntervalS: numbe
 const RECORDED = [
   'Text pasted from outside the exam is blocked, and the attempt is recorded.',
   'Code that appears without being typed is recorded.',
-  'Leaving the exam window, and for how long, is recorded.',
+  'The exam runs in full screen. If you leave it, the exam locks until you return, and the clock keeps running.',
+  'Leaving the exam window or full screen, and for how long, is recorded.',
   'Your typing activity and snapshots of your code as it grows are recorded.',
   'A second screen connected to your computer is recorded.',
 ]
@@ -45,10 +48,12 @@ export default function ExamStartCheck({ assignmentId, studentId, title, proctor
   const videoRef = useRef<HTMLVideoElement>(null)
 
   async function confirm() {
+    // Now, while this click still counts for the browser.
+    if (!inSafeExamBrowser() && canFullScreen()) void enterFullScreen()
     try { localStorage.setItem(consentKey(assignmentId, studentId), '1') } catch { /* fine */ }
     await supabase.rpc('log_client_events', {
       p_assignment: assignmentId,
-      p_events: [{ kind: 'consent_given', detail: { camera: proctoring.enabled, notice_version: 1 } }],
+      p_events: [{ kind: 'consent_given', detail: { camera: proctoring.enabled, notice_version: 2 } }],
     })
     setConfirmed(true)
     if (!proctoring.enabled) onReady(null)

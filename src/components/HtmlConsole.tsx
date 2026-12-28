@@ -16,8 +16,11 @@ export const CONSOLE_MAX = 500
  * uncaught errors and unhandled promise rejections to the parent page as
  * plain text. `__exam_console` keeps the loop guard out of this script.
  * `run` tags every message so output from an older run is ignored.
+ * `popupsInside`: the browser's own pop-ups close full screen. alert() is then
+ * shown by Preview.tsx; prompt() and confirm() need an answer at once, so they
+ * stay, and the exam is told that the page itself opened them.
  */
-export function consoleBridge(run: number): string {
+export function consoleBridge(run: number, popupsInside = false): string {
   return `<script>/*__exam_console*/(function(){
 var RUN=${run},MAX=${CONSOLE_MAX},sent=0;
 function fmt(v,d,seen){
@@ -80,6 +83,8 @@ function post(level,args,where){
   var o=console[m];
   console[m]=function(){post(m,arguments);if(o)return o.apply(console,arguments)};
 });
+${popupsInside ? `window.alert=function(m){send({__examConsole:RUN,level:'alert',text:m===undefined?'':String(m)})};
+['confirm','prompt'].forEach(function(k){var o=window[k];window[k]=function(){send({__previewPopup:1});var r=o.apply(window,arguments);send({__previewPopup:1});return r}});` : ''}
 var oc=console.clear;
 console.clear=function(){sent=0;errs=0;send({__examConsole:RUN,level:'clear'});if(oc)return oc.call(console)};
 window.addEventListener('error',function(e){
@@ -124,6 +129,25 @@ const LEVEL_STYLE: Record<ConsoleLevel, string> = {
   error: 'text-bad bg-bad/10',
 }
 
+/** The messages themselves, the newest in view. */
+export function ConsoleList({ entries }: { entries: ConsoleEntry[] }) {
+  const ref = useRef<HTMLDivElement>(null)
+  useEffect(() => { if (ref.current) ref.current.scrollTop = ref.current.scrollHeight }, [entries.length])
+  return (
+    <div ref={ref} className="flex-1 min-h-0 h-full overflow-auto font-mono text-xs bg-vs-bg">
+      {entries.length === 0 ? (
+        <div className="h-full grid place-items-center px-4 text-center font-sans text-vs-mute">
+          No output yet. console.log() messages and errors from your code show up here.
+        </div>
+      ) : entries.map(e => (
+        <div key={e.id} className={`px-3 py-1 border-b border-vs-border/40 whitespace-pre-wrap break-words ${LEVEL_STYLE[e.level]}`}>
+          {e.text}
+        </div>
+      ))}
+    </div>
+  )
+}
+
 /**
  * Same look and behaviour as the React preview's console: click the bar to
  * collapse or expand, drag its top edge to resize. Opens by itself on the
@@ -144,7 +168,6 @@ export default function HtmlConsole({
   const [height, setHeight] = useState<number>(saved.height ?? CONSOLE_DEFAULT_H)
   const dismissed = useRef(false)
   const prev = useRef({ total: 0, errors: 0 })
-  const listRef = useRef<HTMLDivElement>(null)
 
   const total = entries.length
   const errors = entries.filter(e => e.level === 'error').length
@@ -158,12 +181,6 @@ export default function HtmlConsole({
     else if (total > prev.current.total && !dismissed.current) setOpen(true)
     prev.current = { total, errors }
   }, [total, errors])
-
-  // Keep the newest output in view.
-  useEffect(() => {
-    const el = listRef.current
-    if (el) el.scrollTop = el.scrollHeight
-  }, [total, open])
 
   function toggle() {
     if (open && total > 0) dismissed.current = true
@@ -194,7 +211,7 @@ export default function HtmlConsole({
 
   return (
     <div
-      className="shrink-0 relative flex flex-col border-t border-vs-border bg-[#1e1e1e]"
+      className="shrink-0 relative flex flex-col border-t border-vs-border bg-vs-bg"
       style={open ? { height } : undefined}
     >
       {open && (
@@ -225,20 +242,7 @@ export default function HtmlConsole({
         )}
       </div>
       {open && (
-        <div ref={listRef} className="flex-1 min-h-0 overflow-auto font-mono text-xs">
-          {total === 0 ? (
-            <div className="h-full grid place-items-center px-4 text-center text-vs-mute">
-              No output yet. console.log() messages and errors from your code show up here.
-            </div>
-          ) : entries.map(e => (
-            <div
-              key={e.id}
-              className={`px-3 py-0.5 border-b border-vs-border/40 whitespace-pre-wrap break-words ${LEVEL_STYLE[e.level]}`}
-            >
-              {e.text}
-            </div>
-          ))}
-        </div>
+        <ConsoleList entries={entries} />
       )}
     </div>
   )

@@ -53,6 +53,8 @@ npm run dev              # http://localhost:5173
   live preview and the marks. **Grade** covers everyone without a grade;
   **Regrade all** grades everyone again and can put the old grades back until
   the browser tab is closed. Grading goes on while you use other admin pages.
+- A question's page has **Try as a student**: exactly what students get, with
+  unsaved changes, and nothing is stored.
 - **Students** — find a student and set a temporary password (no email
   needed). It is shown once; at the next sign-in they choose their own. Admins
   and placement-portal staff are refused. Needs the edge function
@@ -61,9 +63,15 @@ npm run dev              # http://localhost:5173
 **Student** (`/`):
 
 - See a list of your assignments with their open/close times.
-- Click **Open** during the window → VS Code-style editor with Monaco, file
-  tabs, asset library in the sidebar, live iframe preview, countdown, and a
-  **Submit** button. Work is auto-saved to `localStorage` as you type.
+- Click **Open** during the window → the question on the left, the code on
+  the right with a tab per file (HTML, CSS, JS) and the output with its console
+  below. **Run** (Ctrl + Enter) at the top runs the code, **Submit** hands it in. Work is auto-saved to `localStorage` as you type.
+- **Exams** (everything outside the "Assignments" category, and every camera or
+  Safe Exam Browser exam) run in full screen. Outside it the exam is covered and
+  nothing can be typed while the clock goes on; each time is recorded under
+  Exam activity. Safe Exam Browser locks the screen itself, so the rule does not
+  apply there. Never use `alert`, `confirm` or `prompt` on the exam page: they
+  close full screen (use `src/components/ask.tsx`).
 - A student can only submit while `now BETWEEN starts_at AND ends_at`,
   enforced in Postgres by RLS (not just the UI).
 

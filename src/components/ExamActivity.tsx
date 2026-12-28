@@ -81,6 +81,7 @@ const labelOf = (e: Pick<ExamEventRow, 'kind' | 'detail'>) =>
   isInternalPaste(e) ? 'Pasted text copied inside the exam'
   : isBlockedPaste(e) ? (e.detail?.kind === 'drop' ? 'Drag-and-drop from outside blocked'
     : e.detail?.kind === 'file_or_image' ? 'Paste of an image / file blocked' : 'Paste from outside blocked')
+  : e.kind === 'focus_lost' && e.detail?.fullscreen === true ? 'Left full screen (exam was locked)'
   : eventLabel(e.kind).label
 
 function EventDetail({ e }: { e: ExamEventRow }) {

@@ -1,20 +1,16 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, useParams, useNavigate } from 'react-router-dom'
 import { toast } from '../lib/toast'
 import Dialog from '../components/Dialog'
-import ErrorBoundary from '../components/ErrorBoundary'
 import { forgetPages } from '../lib/pageState'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../lib/auth'
-import CodeEditor from '../components/CodeEditor'
-import ProblemsPanel from '../components/ProblemsPanel'
-import { setProjectFiles } from '../lib/monacoSetup'
-import type { Monaco } from '@monaco-editor/react'
-import Preview from '../components/Preview'
-// Sandpack is large; only React projects need it, so load it on demand.
-const ReactPreview = lazy(() => import('../components/ReactPreview'))
-import Markdown from '../components/Markdown'
-import FileTree from '../components/FileTree'
+import type CodeEditor from '../components/CodeEditor'
+import { askConfirm } from '../components/ask'
+import CodeWorkspace, { RunButton } from '../components/exam/CodeWorkspace'
+import FullScreenLock from '../components/exam/FullScreenLock'
+import { defaultCodeFiles, nextRun, withAllThree, type CodeRun } from '../lib/codeQuestion'
+import { leaveFullScreen, useFullScreen } from '../lib/fullScreen'
 import QuizTaker from '../components/QuizTaker'
 import { isAnswered, normalizeQuiz } from '../lib/quiz'
 import { gradeSubmission } from '../lib/aiGrade'
@@ -30,75 +26,18 @@ import ProctoringPanel, { type ProctoringPanelHandle } from '../components/Proct
 import type { Assignment, FileMap, MyAttendance, Project, ProjectAsset, ProjectType } from '../lib/types'
 import { allowsCodeSuggestions, attendanceModeOf, categoryFor } from '../lib/types'
 import AttendanceBadge, { attendanceSentence } from '../components/AttendanceBadge'
-// Bundled reference docs served from inside the app so they work under
-// Safe Exam Browser without widening the URL allow-list.
-import reactReferenceMd from '../docs/react-reference.md?raw'
 
 type AssignmentRow = Assignment & { project: Project }
-
-const DEFAULT_FILES_HTML: FileMap = {
-  'index.html': '',
-  'styles.css': '',
-  'script.js': '',
-}
-
-const DEFAULT_FILES_REACT: FileMap = {
-  'App.jsx':
-    `export default function App() {\n  return <h1>Hello React</h1>\n}\n`,
-  'styles.css': '',
-}
 
 // How often unsent changes go to the server. Each change is saved on this
 // computer at once; this only paces the server copy (fewer requests at scale).
 const SERVER_AUTOSAVE_MS = 30_000
-
-const PROTECTED_FILES_HTML = ['index.html', 'styles.css', 'script.js']
-const PROTECTED_FILES_REACT = ['App.jsx']
-
-function defaultFilesFor(type: ProjectType): FileMap {
-  return type === 'react' ? { ...DEFAULT_FILES_REACT } : { ...DEFAULT_FILES_HTML }
-}
-function protectedFilesFor(type: ProjectType): string[] {
-  return type === 'react' ? PROTECTED_FILES_REACT : PROTECTED_FILES_HTML
-}
-// First of these that exists in the project. Template projects keep App
-// under src/, and opening a missing root App.jsx would create a duplicate
-// the moment the student starts typing.
-const ACTIVE_CANDIDATES_REACT = ['src/App.jsx', 'src/App.tsx', 'App.jsx', 'App.tsx', 'src/main.jsx']
-function defaultActiveFor(type: ProjectType, files: FileMap): string {
-  const candidates = type === 'react' ? ACTIVE_CANDIDATES_REACT : ['index.html']
-  return candidates.find(n => n in files) ?? Object.keys(files).sort()[0] ?? candidates[0]
-}
-
-// Below this width the side panels open over the editor instead of beside it
-// (same as the max-md classes below), so they start closed.
-const narrowScreen = () => window.innerWidth < 768
 
 // Work kept on this computer. The key includes the student: lab computers are
 // shared, and the next student on a public assignment must not get this one's.
 function draftKey(id: string, studentId: string) { return `web-eval:draft:${id}:${studentId}` }
 // Key used before it included the student.
 function oldDraftKey(id: string) { return `web-eval:draft:${id}` }
-
-// Slim strip at the window edge that brings a hidden panel back.
-function PanelRail({ label, icon, title, side, onOpen }: {
-  label: string
-  icon: string
-  title: string
-  side: 'left' | 'right'
-  onOpen: () => void
-}) {
-  return (
-    <button
-      onClick={onOpen}
-      title={title}
-      className={`shrink-0 w-7 flex flex-col items-center gap-2 pt-2 bg-vs-sidebar border-vs-border text-vs-mute hover:text-vs-text hover:bg-vs-panel transition-colors ${side === 'left' ? 'border-r' : 'border-l'}`}
-    >
-      <span>{icon}</span>
-      <span className="text-[11px] uppercase tracking-wide" style={{ writingMode: 'vertical-rl' }}>{label}</span>
-    </button>
-  )
-}
 
 export default function Solve() {
   const { assignmentId } = useParams()
@@ -107,14 +46,9 @@ export default function Solve() {
 
   const [assignment, setAssignment] = useState<AssignmentRow | null>(null)
   const [assets, setAssets] = useState<ProjectAsset[]>([])
-  const [files, setFiles] = useState<FileMap>(DEFAULT_FILES_HTML)
+  const [files, setFiles] = useState<FileMap>(() => defaultCodeFiles('html'))
   const [folders, setFolders] = useState<string[]>([])  // empty folders the student made
-  const [active, setActive] = useState<string>('index.html')
-  const [openTabs, setOpenTabs] = useState<string[]>([])  // editor tabs, in order
-  const tabBarRef = useRef<HTMLDivElement>(null)
-  // Bumped by "Reload editor": remounts only the code editor, never the page.
-  const [editorKey, setEditorKey] = useState(0)
-  const monacoRef = useRef<Monaco | null>(null)
+  const [run, setRun] = useState<CodeRun | null>(null)
   const [loading, setLoading] = useState(true)
   const [err, setErr] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
@@ -122,16 +56,6 @@ export default function Solve() {
   const [alreadySubmittedAt, setAlreadySubmittedAt] = useState<string | null>(null)
   // "During" attendance: this student's mark, from the database (null = not loaded / not a during exam).
   const [myAtt, setMyAtt] = useState<MyAttendance | null>(null)
-  const [problemOpen, setProblemOpen] = useState(false)   // fullscreen reader
-  const [problemCollapsed, setProblemCollapsed] = useState(false)
-  const [assetsCollapsed, setAssetsCollapsed] = useState(false)
-  const [referenceOpen, setReferenceOpen] = useState(false)   // fullscreen reader
-  const [expectedOpen, setExpectedOpen] = useState(false)
-  const [expectedZoom, setExpectedZoom] = useState(1)   // 1 = natural size, capped to modal width
-  const [expectedNatW, setExpectedNatW] = useState(0)
-  const zoomExpected = (dir: 1 | -1 | 0) =>
-    setExpectedZoom(z => dir === 0 ? 1 : Math.min(4, Math.max(0.25, Math.round((z + dir * 0.25) * 100) / 100)))
-  useEffect(() => { if (expectedOpen) setExpectedZoom(1) }, [expectedOpen])
   const [autoSubmitted, setAutoSubmitted] = useState<null | 'ok' | 'fail'>(null)
   // Safe Exam Browser gate: why the exam session couldn't be opened, whether
   // one is open, and why it ended if the server ended it mid-exam.
@@ -173,21 +97,6 @@ export default function Solve() {
   const [saveStatus, setSaveStatus] = useState<'idle' | 'pending' | 'saving' | 'saved' | 'offline' | 'refused' | 'signedout'>('idle')
   const [lastSavedAt, setLastSavedAt] = useState<Date | null>(null)
 
-  // Panel layout (persisted in localStorage so it survives reloads)
-  const LAYOUT_KEY = 'web-eval:layout'
-  const initialLayout = (() => {
-    try { return JSON.parse(localStorage.getItem(LAYOUT_KEY) || '{}') } catch { return {} }
-  })()
-  const [sidebarW, setSidebarW] = useState<number>(initialLayout.sidebarW ?? 320)
-  const [previewW, setPreviewW] = useState<number>(initialLayout.previewW ?? 560)
-  const [sidebarOpen, setSidebarOpen] = useState<boolean>(!narrowScreen() && (initialLayout.sidebarOpen ?? true))
-  const [previewOpen, setPreviewOpen] = useState<boolean>(!narrowScreen() && (initialLayout.previewOpen ?? true))
-  const [previewFull, setPreviewFull] = useState<boolean>(false)
-  useEffect(() => {
-    if (narrowScreen()) return // keep the layout chosen on a wide screen
-    try { localStorage.setItem(LAYOUT_KEY, JSON.stringify({ sidebarW, previewW, sidebarOpen, previewOpen })) } catch {}
-  }, [sidebarW, previewW, sidebarOpen, previewOpen])
-
   // Keep latest files/profile for the auto-submit timer without re-arming it.
   const filesRef = useRef(files)
   useEffect(() => { filesRef.current = files }, [files])
@@ -196,6 +105,7 @@ export default function Solve() {
   const didSubmitRef = useRef(false)
   const warnedRef = useRef(false)
   const [warnLast60, setWarnLast60] = useState(false)
+  const [hurry, setHurry] = useState<null | 'soon' | 'last'>(null) // colour of the clock
   // Autosave bookkeeping — "dirty" means we have unsaved local edits.
   const dirtyRef = useRef(false)
   const inFlightRef = useRef(false)
@@ -332,9 +242,9 @@ export default function Solve() {
       // Quizzes have no files: `files` holds the answers, keyed by question id.
       const starter = type === 'quiz'
         ? {}
-        : Object.keys(projectStarter).length > 0
-        ? projectStarter
-        : defaultFilesFor(type)
+        : Object.keys(projectStarter).length === 0
+        ? defaultCodeFiles(type)
+        : type === 'html' ? withAllThree(projectStarter) : projectStarter
       let serverDraft: { files: FileMap; folders: string[]; updated_at: string } | null = null
       {
         if (d) {
@@ -381,9 +291,6 @@ export default function Solve() {
       const initialFiles = use ? use.files : starter
       setFiles(initialFiles)
       if (use) setFolders(use.folders)
-      const first = defaultActiveFor(type, initialFiles)
-      setActive(first)
-      setOpenTabs(first in initialFiles ? [first] : [])
       if (serverDraft) {
         setLastSavedAt(new Date(serverDraft.updated_at))
         setSaveStatus('saved')
@@ -586,8 +493,7 @@ export default function Solve() {
   // not yet submitted. See src/lib/examTracker.ts.
   const trackerRef = useRef<ExamTracker | null>(null)
   const editorRef = useRef<Parameters<NonNullable<Parameters<typeof CodeEditor>[0]['onMount']>>[0] | null>(null)
-  const activeRef = useRef(active)
-  useEffect(() => { activeRef.current = active }, [active])
+  const activeRef = useRef('')
   const examOpenNow = Boolean(assignment) && Date.now() <= new Date(assignment!.ends_at).getTime()
   // Exam rules (integrity notice, blocked outside pastes, away warning, no
   // right-click menu) apply to exams: SEB-locked assignments or anything not
@@ -624,22 +530,38 @@ export default function Solve() {
     return () => { tracker.stop(); trackerRef.current = null }
   }, [trackingOn, assignment, isExam])
 
-  // Zoom keys for the expected output, and Esc for the full-screen preview.
-  // (Dialog closes the windows on Esc.)
+  // Exams run in full screen. Outside it the exam is covered and nothing can be
+  // typed, while the clock goes on. Safe Exam Browser fills the screen by itself.
+  const mustFullScreen = trackingOn && requiresStartCheck && !inSafeExamBrowser()
+  const fullScreen = useFullScreen()
+  const locked = mustFullScreen && !fullScreen
+  const wasFullScreen = useRef(false)
+  // When the student's own page opened a browser pop-up, which closes full screen.
+  const popupAt = useRef(0)
+  const [closedByPopup, setClosedByPopup] = useState(false)
   useEffect(() => {
-    if (!previewFull && !expectedOpen) return
-    const onKey = (e: KeyboardEvent) => {
-      if (expectedOpen && !e.ctrlKey && !e.metaKey && !e.altKey) {
-        if (e.key === '+' || e.key === '=') { e.preventDefault(); zoomExpected(1); return }
-        if (e.key === '-' || e.key === '_') { e.preventDefault(); zoomExpected(-1); return }
-        if (e.key === '0') { e.preventDefault(); zoomExpected(0); return }
-      }
-      if (e.key !== 'Escape') return
-      if (!expectedOpen) setPreviewFull(false)
+    if (!mustFullScreen) return
+    if (fullScreen) {
+      wasFullScreen.current = true
+      setClosedByPopup(false)
+      trackerRef.current?.setOutOfFullScreen(false)
+      return
     }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [previewFull, expectedOpen])
+    if (!wasFullScreen.current) return
+    // The page's own message about the pop-up may arrive a moment later.
+    const t = setTimeout(() => {
+      const own = Date.now() - popupAt.current < 1500
+      setClosedByPopup(own)
+      trackerRef.current?.setOutOfFullScreen(true, own)
+    }, 150)
+    saveNowRef.current?.()
+    return () => clearTimeout(t)
+  }, [mustFullScreen, fullScreen])
+  // Handed in, or gone to another page: give the screen back.
+  useEffect(() => { if (autoSubmitted) leaveFullScreen() }, [autoSubmitted])
+  useEffect(() => () => leaveFullScreen(), [])
+
+  const runCode = () => { if (!locked) setRun(last => nextRun(last, filesRef.current)) }
 
   // Live countdown to ends_at — also fires auto-submit when it hits 0.
   useEffect(() => {
@@ -661,7 +583,9 @@ export default function Solve() {
       const h = Math.floor(ms / 3_600_000)
       const m = Math.floor((ms % 3_600_000) / 60_000)
       const s = Math.floor((ms % 60_000) / 1_000)
-      setRemaining(`${h}h ${m}m ${s}s`)
+      const two = (n: number) => String(n).padStart(2, '0')
+      setRemaining(`${h ? `${h}:${two(m)}` : m}:${two(s)}`)
+      setHurry(ms <= 60_000 ? 'last' : ms <= 300_000 ? 'soon' : null)
       // One-time nudge at ~60 seconds left so students know auto-submit is coming.
       if (ms <= 60_000 && !warnedRef.current) {
         warnedRef.current = true
@@ -744,269 +668,33 @@ export default function Solve() {
     }
   }
 
-  const fileNames = useMemo(() => Object.keys(files), [files])
-  // Import-path completion suggests these files.
-  useEffect(() => { setProjectFiles(fileNames) }, [fileNames])
-  // Approved packages = the starter package.json faculty wrote. Projects
-  // without one keep today's behaviour (no filtering).
-  const approvedPackagesFrom = useMemo(() => {
-    const s = assignment?.project.starter_files
-    return s && s['package.json'] != null ? s : undefined
-  }, [assignment])
-
-  // Drops Monaco's cached copy of a path (renamed or deleted file) so a later
-  // file at the same path can never open with the old text. The copy the
-  // editor is showing right now is left alone; CodeEditor re-syncs it.
-  function dropCachedModel(name: string) {
-    const monaco = monacoRef.current
-    if (!monaco) return
-    const model = monaco.editor.getModel(monaco.Uri.parse(name))
-    if (model && model !== editorRef.current?.getModel()) model.dispose()
-  }
-
-  // "Reload editor": throw away the editor and every cached Monaco copy and
-  // mount a fresh one from `files` — the same state autosave sends to the
-  // server — so nothing typed is lost and the page is not reloaded.
-  function reloadEditor() {
-    const monaco = monacoRef.current
-    // The model on screen is disposed by the editor itself when it unmounts.
-    const shown = editorRef.current?.getModel()
-    editorRef.current = null
-    if (monaco) for (const m of monaco.editor.getModels()) if (m !== shown) m.dispose()
-    setEditorKey(k => k + 1)
-  }
-
-  function formatCode() {
-    const ed = editorRef.current
-    if (!ed) return
-    const action = ed.getAction('editor.action.formatDocument')
-    if (!action) return toast.error('This file type has no formatter.')
-    void action.run()
-  }
-
-  function goToProblem(file: string, line: number, column: number) {
-    openFile(file)
-    // Let the editor switch to the file first.
-    window.setTimeout(() => {
-      const ed = editorRef.current
-      if (!ed) return
-      ed.setPosition({ lineNumber: line, column })
-      ed.revealLineInCenter(line)
-      ed.focus()
-    }, 60)
-  }
-
-  // Keep the active tab in view when it's opened from the sidebar. Sets
-  // scrollLeft directly: scrollIntoView could also scroll the page itself.
-  useEffect(() => {
-    const bar = tabBarRef.current
-    const el = bar?.querySelector<HTMLElement>(`[data-tab="${CSS.escape(active)}"]`)
-    if (!bar || !el) return
-    if (el.offsetLeft < bar.scrollLeft) bar.scrollLeft = el.offsetLeft
-    else if (el.offsetLeft + el.offsetWidth > bar.scrollLeft + bar.clientWidth) {
-      bar.scrollLeft = el.offsetLeft + el.offsetWidth - bar.clientWidth
-    }
-  }, [active, openTabs])
-
-  // Group files into a flat folder tree.
-  // Normalises a typed path: trims segments, drops empty and "." ones, and
-  // resolves ".." like a shell, never above the project root.
-  function cleanPath(p: string) {
-    const out: string[] = []
-    for (const seg of p.split('/').map(s => s.trim())) {
-      if (!seg || seg === '.') continue
-      if (seg === '..') out.pop()
-      else out.push(seg)
-    }
-    return out.join('/')
-  }
-  const isFolderPath = (p: string) => folders.includes(p) || fileNames.some(n => n.startsWith(p + '/'))
-  // True when some parent segment of `p` is an existing file (e.g. "App.jsx/x").
-  const isInsideFile = (p: string) => {
-    const segs = p.split('/')
-    return segs.slice(0, -1).some((_, i) => files[segs.slice(0, i + 1).join('/')] != null)
-  }
-
-  // Drag a vertical splitter: pass the setter + which side the value lives on.
-  // "left"  = width of the left panel (handle at its right edge)
-  // "right" = width of the right panel (handle at its left edge)
-  /** The same handle for the keyboard: Tab to it, then the arrow keys. */
-  function resizeKeys(side: 'left' | 'right', label: string, now: number, set: (v: number) => void, min: number, max: number) {
-    return {
-      role: 'separator', tabIndex: 0, 'aria-label': label, 'aria-orientation': 'vertical' as const,
-      'aria-valuenow': Math.round(now), 'aria-valuemin': min, 'aria-valuemax': max,
-      onKeyDown: (e: React.KeyboardEvent) => {
-        if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
-        e.preventDefault()
-        const wider = (e.key === 'ArrowRight') === (side === 'left')
-        set(Math.min(max, Math.max(min, now + (wider ? 30 : -30))))
-      },
-    }
-  }
-
-  function startDrag(
-    e: React.PointerEvent,
-    side: 'left' | 'right',
-    get: () => number,
-    set: (v: number) => void,
-    min = 180,
-    max = 900,
-  ) {
-    e.preventDefault()
-    const startX = e.clientX
-    const startW = get()
-    const id = e.pointerId
-    const target = e.currentTarget as HTMLElement
-    try { target.setPointerCapture(id) } catch {}
-    document.body.style.cursor = 'col-resize'
-    const onMove = (ev: PointerEvent) => {
-      const dx = ev.clientX - startX
-      const delta = side === 'left' ? dx : -dx
-      const next = Math.min(max, Math.max(min, startW + delta))
-      set(next)
-    }
-    const onUp = () => {
-      document.body.style.cursor = ''
-      window.removeEventListener('pointermove', onMove)
-      window.removeEventListener('pointerup', onUp)
-      try { target.releasePointerCapture(id) } catch {}
-    }
-    window.addEventListener('pointermove', onMove)
-    window.addEventListener('pointerup', onUp)
-  }
-
   function updateFile(name: string, v: string) {
     setFiles(f => ({ ...f, [name]: v }))
   }
-  function openFile(name: string) {
-    setOpenTabs(t => (t.includes(name) ? t : [...t, name]))
-    setActive(name)
-  }
-  // Closes editor tabs; the files themselves stay. If the active tab goes,
-  // its right-hand neighbour takes over, else the left one, else none.
-  function closeTabs(names: string[]) {
-    const next = openTabs.filter(t => !names.includes(t))
-    if (names.includes(active)) {
-      const i = openTabs.indexOf(active)
-      const after = openTabs.slice(i + 1).find(t => next.includes(t))
-      const before = openTabs.slice(0, Math.max(i, 0)).reverse().find(t => next.includes(t))
-      setActive(after ?? before ?? '')
-    }
-    setOpenTabs(next)
-  }
-  function addFile(preselectedDir = '') {
-    const base = preselectedDir ? `${preselectedDir}/` : ''
-    const name = prompt(`New file name (e.g. ${base}about.html, ${base}extra.css):`, base)?.trim()
-    if (!name) return
-    const clean = cleanPath(name)
-    if (!clean) return
-    if (files[clean] != null) return toast.error('That file already exists')
-    if (isFolderPath(clean)) return toast.error('A folder with that name already exists')
-    if (isInsideFile(clean)) return toast.error("That path goes inside a file. Files can only go in folders.")
-    setFiles(f => ({ ...f, [clean]: '' }))
-    openFile(clean)
-  }
-  // `parentDir` is where the folder goes; the typed name may nest further
-  // (e.g. "ui/buttons"), and any missing folders on the way are created.
-  function addFolder(parentDir = '') {
-    const where = parentDir ? `inside ${parentDir}/` : 'at the top level'
-    const raw = prompt(`New folder ${where} (you can nest, e.g. components/ui):`)?.trim()
-    if (!raw) return
-    const clean = cleanPath(parentDir ? `${parentDir}/${raw}` : raw)
-    if (!clean) return
-    if (files[clean] != null) return toast.error('A file with that name already exists')
-    if (isFolderPath(clean)) return toast.error('That folder already exists')
-    if (isInsideFile(clean)) return toast.error("That path goes inside a file. Folders can only go in folders.")
-    setFolders(fs => [...fs, clean])
-  }
-  function removeFile(name: string) {
-    const type: ProjectType = assignment?.project.project_type || 'html'
-    if (protectedFilesFor(type).includes(name)) return toast.error('Cannot delete default files')
-    if (!confirm(`Delete ${name}?`)) return
-    const content = files[name]
-    const rest = { ...files }
-    delete rest[name]
-    setFiles(rest)
-    // Keep the folder even when its last file goes, as editors do.
-    const dir = name.includes('/') ? name.slice(0, name.lastIndexOf('/')) : ''
-    if (dir) setFolders(fs => (fs.includes(dir) ? fs : [...fs, dir]))
-    closeTabs([name])
-    dropCachedModel(name)
-    toast.info(`Deleted ${name}`, { action: { label: 'Undo', run: () => {
-      // A new file made under this name meanwhile is kept.
-      setFiles(f => (name in f ? f : { ...f, [name]: content }))
-      setOpenTabs(t => (t.includes(name) ? t : [...t, name]))
-      setActive(name)
-    } } })
-  }
-  // Rename or move a file (the new name may include folders). The content
-  // moves inside one state update read from the latest state, so an edit made
-  // just before renaming can't be lost.
-  function renameFile(name: string) {
-    const type: ProjectType = assignment?.project.project_type || 'html'
-    if (protectedFilesFor(type).includes(name)) return toast.error('This file is required and cannot be renamed.')
-    const typed = prompt(`Rename ${name} to (you can include folders, e.g. components/Button.jsx):`, name)?.trim()
-    if (!typed) return
-    const clean = cleanPath(typed)
-    if (!clean || clean === name) return
-    if (files[clean] != null) return toast.error('A file with that name already exists')
-    if (isFolderPath(clean)) return toast.error('A folder with that name already exists')
-    if (isInsideFile(clean)) return toast.error('That path goes inside a file. Files can only go in folders.')
-    setFiles(f => {
-      if (!(name in f) || clean in f) return f
-      const next: FileMap = {}
-      // Keep the original order so the tree and tabs don't jump around.
-      for (const [k, v] of Object.entries(f)) next[k === name ? clean : k] = v
-      return next
-    })
-    // Keep the old folder even if it is now empty, as editors do.
-    const dir = name.includes('/') ? name.slice(0, name.lastIndexOf('/')) : ''
-    if (dir) setFolders(fs => (fs.includes(dir) ? fs : [...fs, dir]))
-    setOpenTabs(t => t.map(x => (x === name ? clean : x)))
-    setActive(a => (a === name ? clean : a))
-    dropCachedModel(name)
-  }
-  function removeFolder(dir: string) {
-    const inside = fileNames.filter(n => n.startsWith(dir + '/'))
-    if (inside.length && !confirm(`Delete folder "${dir}" and its ${inside.length} file(s)?`)) return
-    if (!inside.length && !confirm(`Delete empty folder "${dir}"?`)) return
-    const gone = Object.fromEntries(inside.map(name => [name, files[name]]))
-    const goneFolders = folders.filter(x => x === dir || x.startsWith(dir + '/'))
-    const rest = { ...files }
-    for (const name of inside) delete rest[name]
-    setFiles(rest)
-    // Drop the folder and everything under it, but keep its parent folder.
-    const parent = dir.includes('/') ? dir.slice(0, dir.lastIndexOf('/')) : ''
-    setFolders(fs => {
-      const kept = fs.filter(x => x !== dir && !x.startsWith(dir + '/'))
-      return parent && !kept.includes(parent) ? [...kept, parent] : kept
-    })
-    closeTabs(inside)
-    inside.forEach(dropCachedModel)
-    toast.info(`Deleted folder ${dir}`, { action: { label: 'Undo', run: () => {
-      setFiles(f => ({ ...gone, ...f }))
-      setFolders(fs => [...new Set([...fs, ...goneFolders])])
-    } } })
-  }
-
   async function submit() {
-    if (!assignment || !profile) return
+    if (!assignment || !profile || submitting) return
     const end = new Date(assignment.ends_at).getTime()
     const start = new Date(assignment.starts_at).getTime()
     const now = Date.now()
     if (now < start) return toast.error('Not open yet')
     if (now > end) return toast.error('Submission window closed')
-    if (assignment.project.project_type === 'quiz') {
-      const qs = normalizeQuiz(assignment.project.quiz).questions
-      const left = qs.filter(q => !isAnswered(q, files)).length
-      const msg = left > 0
-        ? `${left} of ${qs.length} question(s) are unanswered. Submit anyway? You can't change answers after submitting.`
-        : `Submit your answers? You can't change them after submitting.`
-      if (!confirm(msg)) return
-    } else if (!confirm('Submit this version for evaluation?')) return
+    const isQuiz = assignment.project.project_type === 'quiz'
+    const qs = isQuiz ? normalizeQuiz(assignment.project.quiz).questions : []
+    const left = qs.filter(q => !isAnswered(q, filesRef.current)).length
+    const sure = await askConfirm({
+      title: isQuiz ? 'Submit your answers?' : 'Submit your code?',
+      text: <>
+        {left > 0 && <p className="mb-2 text-warn">{left} of {qs.length} question(s) are unanswered.</p>}
+        <p>You can submit only once, and you can't change anything afterwards.</p>
+      </>,
+      ok: 'Submit',
+    })
+    // The time may have run out while the question was open.
+    if (!sure || didSubmitRef.current) return
+    const answers = filesRef.current
     setSubmitting(true)
     try { proctorRef.current?.endAlerts(); await trackerRef.current?.flushNow() } catch { /* never block submitting */ }
-    const { id: submissionId, error } = await sendSubmission(files)
+    const { id: submissionId, error } = await sendSubmission(answers)
     setSubmitting(false)
     // Proctoring keeps running; the student can retry. Their work stays on
     // this computer (the local draft is only removed after a successful submit).
@@ -1027,7 +715,7 @@ export default function Solve() {
     didSubmitRef.current = true
     forgetPages() // the list must not offer this exam again
     proctorRef.current?.stop()
-    aiGradeQuizInBackground(submissionId, files)
+    aiGradeQuizInBackground(submissionId, answers)
     try { localStorage.removeItem(draftKey(assignment.id, profile.id)) } catch { /* storage off */ }
     await supabase.from('submission_drafts').delete()
       .eq('assignment_id', assignment.id).eq('student_id', profile.id)
@@ -1159,33 +847,39 @@ export default function Solve() {
           {blockedNotice}
         </div>
       )}
-      {/* Top bar */}
-      <header className="brand-header min-h-10 shrink-0 px-3 py-1 lg:py-0 flex flex-wrap lg:flex-nowrap items-center justify-between gap-x-4 gap-y-1 text-sm">
-        <div className="flex items-center gap-3 min-w-0 max-w-full">
-          <img src="/mirai-icon.svg" alt="Mirai" className="h-6 w-6 rounded" />
-          <Link to="/" className="shrink-0 whitespace-nowrap text-vs-mute hover:text-vs-text">← Back</Link>
-          <span className="font-medium truncate max-w-md">{assignment.project.title}</span>
-          {duringExam && (
-            <span className="text-xs text-vs-mute truncate" title="Show this to the invigilator for attendance">
-              {profile?.full_name || profile?.email}{profile?.uid ? <> · <span className="font-mono text-vs-text">{profile.uid}</span></> : null}
-            </span>
-          )}
+      {locked && <FullScreenLock started={wasFullScreen.current} popup={closedByPopup} remaining={remaining} />}
+      {/* Top bar: which exam, Run and Submit in the middle, the clock. */}
+      <header className="brand-header shrink-0 px-3 py-2 grid grid-cols-[1fr_auto] lg:grid-cols-[1fr_auto_1fr] items-center gap-x-4 gap-y-2 text-sm">
+        <div className="flex items-center gap-3 min-w-0">
+          <Link to="/" className="shrink-0 flex items-center gap-2 text-vs-mute hover:text-vs-text" aria-label="Back to my assignments" title="Back to my assignments">
+            <span aria-hidden="true">←</span><img src="/mirai-icon.svg" alt="" className="h-7 w-7 rounded" />
+          </Link>
+          <div className="min-w-0">
+            <div className="font-medium truncate">{assignment.project.title}</div>
+            {duringExam && (
+              <div className="text-xs text-vs-mute truncate" title="Show this to the invigilator for attendance">
+                {profile?.full_name || profile?.email}{profile?.uid ? <> · <span className="font-mono text-vs-text">{profile.uid}</span></> : null}
+              </div>
+            )}
+          </div>
         </div>
-        <div className="flex flex-wrap lg:flex-nowrap items-center gap-x-4 gap-y-1">
+        <div className="flex items-center justify-center gap-2 max-lg:order-3 max-lg:col-span-2">
+          {assignment.project.project_type !== 'quiz' && <RunButton onRun={runCode} disabled={locked} />}
+          <button className="btn h-9 !px-5 !rounded-lg" onClick={() => void submit()} disabled={submitting || remaining === 'Time up'}>
+            {submitting ? 'Submitting…' : 'Submit'}
+          </button>
+        </div>
+        <div className="flex items-center justify-end gap-3 min-w-0">
           {duringExam && <AttendanceBadge status={myAtt ?? 'unmarked'} />}
-          {assignment.project.expected_output_url && (
-            <button
-              className="btn-ghost"
-              onClick={() => setExpectedOpen(true)}
-              title="View a reference screenshot of what you need to build"
-            >
-              🖼 Show expected output
-            </button>
+          {trackingOn && (
+            <span className="max-xl:hidden text-vs-mute text-xs whitespace-nowrap" title="Pastes, time away from this window and typing activity are recorded for exam integrity review.">
+              ● Activity recorded
+            </span>
           )}
           <button
             type="button"
             onClick={() => saveNowRef.current?.()}
-            className={`text-xs bg-transparent border-0 p-0 cursor-pointer ${
+            className={`text-xs truncate max-sm:hidden bg-transparent border-0 p-0 cursor-pointer ${
               saveStatus === 'offline' || saveStatus === 'refused' || saveStatus === 'signedout'
                 ? 'text-warn'
                 : saveStatus === 'saved'
@@ -1216,17 +910,10 @@ export default function Solve() {
               : saveStatus === 'signedout' ? '⚠ Login expired: sign in again'
               : '· Autosave on'}
           </button>
-          {trackingOn && (
-            <span className="text-vs-mute text-xs" title="Pastes, time away from this window and typing activity are recorded for exam integrity review.">
-              ● Activity recorded
-            </span>
-          )}
-          <span className={`text-vs-mute ${remaining === 'Time up' ? 'text-bad' : ''}`}>
-            Time left: <span className="text-vs-text">{remaining}</span>
-          </span>
-          <button className="btn" onClick={submit} disabled={submitting || remaining === 'Time up'}>
-            {submitting ? 'Submitting…' : 'Submit'}
-          </button>
+          <div className={`shrink-0 rounded-lg border px-3 py-1 text-right leading-tight ${remaining === 'Time up' || hurry === 'last' ? 'border-bad/60 bg-bad/10 text-bad' : hurry === 'soon' ? 'border-warn/60 bg-warn/10 text-warn' : 'border-vs-border bg-vs-panel text-vs-text'}`}>
+            <div className="text-[10px] text-vs-mute">Time left</div>
+            <div className="font-mono tabular-nums font-medium">{remaining}</div>
+          </div>
         </div>
       </header>
 
@@ -1330,412 +1017,18 @@ export default function Solve() {
           quiz={normalizeQuiz(assignment.project.quiz)}
           answers={files}
           onChange={updateFile}
-          disabled={remaining === 'Time up' || submitting}
+          disabled={locked || remaining === 'Time up' || submitting}
         />
       ) : (
-      <div className="flex-1 flex min-h-0 relative">
-        {/* Sidebar: problem + assets + files */}
-        {sidebarOpen && !previewFull && (
-        <aside
-          className="shrink-0 border-r border-vs-border bg-vs-sidebar flex flex-col min-h-0 max-lg:max-w-[28vw] max-md:absolute max-md:inset-y-0 max-md:left-0 max-md:z-30 max-md:max-w-[85vw]"
-          style={{ width: sidebarW }}
-        >
-          <div className="shrink-0 border-b border-vs-border">
-            <div className="flex items-center hover:bg-vs-panel transition-colors">
-              <button
-                onClick={() => setProblemCollapsed(c => !c)}
-                className="flex-1 flex items-center gap-2 pl-3 py-2 text-left"
-              >
-                <span className="text-vs-mute text-xs">{problemCollapsed ? '▸' : '▾'}</span>
-                <span className="text-xs uppercase tracking-wide text-vs-mute">Problem</span>
-              </button>
-              <button
-                onClick={() => setProblemOpen(true)}
-                className="px-2 py-2 text-[11px] text-vs-accent hover:underline"
-              >⤢ Expand</button>
-              <button
-                onClick={() => setSidebarOpen(false)}
-                className="px-2 py-2 mr-1 text-vs-mute hover:text-vs-text"
-                title="Hide sidebar"
-              >«</button>
-            </div>
-            {!problemCollapsed && (
-              <div className="px-3 pb-3 max-h-72 overflow-auto" data-exam-problem>
-                {assignment.project.description
-                  ? <Markdown source={assignment.project.description} />
-                  : <div className="text-xs text-vs-mute">—</div>}
-                {assignment.project.description && assignment.project.description.length > 400 && (
-                  <button
-                    className="mt-2 text-xs text-vs-accent hover:underline"
-                    onClick={() => setProblemOpen(true)}
-                  >Read full problem →</button>
-                )}
-              </div>
-            )}
-          </div>
-
-          {/* Files take the remaining height and scroll, so a deep folder
-              tree can't push the Assets section out of the sidebar. */}
-          <div className="flex-1 min-h-0 flex flex-col border-b border-vs-border">
-            <div className="shrink-0 flex items-center justify-between px-3 pt-3 pb-1">
-              <div className="text-xs uppercase tracking-wide text-vs-mute">Files</div>
-              <div className="flex gap-2">
-                <button className="text-xs text-vs-accent hover:underline" onClick={() => addFile()}>+ file</button>
-                <button className="text-xs text-vs-accent hover:underline" onClick={() => addFolder()}>+ folder</button>
-              </div>
-            </div>
-            <div className="flex-1 min-h-0 overflow-auto px-2 pb-3">
-              <FileTree
-                files={fileNames}
-                folders={folders}
-                active={active}
-                onOpen={openFile}
-                onAddFile={addFile}
-                onAddFolder={addFolder}
-                onDeleteFile={removeFile}
-                onRenameFile={renameFile}
-                onDeleteFolder={removeFolder}
-              />
-            </div>
-          </div>
-
-          {(() => {
-            const isReact = assignment.project.project_type === 'react'
-            const adminRef = assignment.project.reference_md?.trim()
-            // React projects always have the bundled React quick reference.
-            // Admins can prepend project-specific notes with reference_md.
-            const combinedRef = isReact
-              ? (adminRef
-                  ? `${adminRef}\n\n---\n\n${reactReferenceMd}`
-                  : reactReferenceMd)
-              : (adminRef || '')
-            const hasRef = combinedRef.length > 0
-            const badge = isReact
-              ? (adminRef ? '· project notes + React docs' : '· React docs')
-              : (adminRef ? '· available' : '')
-            return (
-              <div className="shrink-0 border-b border-vs-border">
-                <div className="flex items-center">
-                  <div className="flex-1 flex items-center gap-2 pl-3 py-2">
-                    <span className="text-xs uppercase tracking-wide text-vs-mute">📖 Reference</span>
-                    {badge && <span className="text-[11px] text-vs-mute">{badge}</span>}
-                    {!hasRef && (
-                      <span className="text-[11px] text-vs-mute italic">none</span>
-                    )}
-                  </div>
-                  {hasRef && (
-                    <button
-                      onClick={() => setReferenceOpen(true)}
-                      className="px-2 py-2 text-[11px] text-vs-accent hover:underline"
-                      title="Open reference in full view"
-                    >⤢ Expand</button>
-                  )}
-                </div>
-              </div>
-            )
-          })()}
-
-          <div className="shrink-0">
-            <button
-              onClick={() => setAssetsCollapsed(c => !c)}
-              className="w-full flex items-center gap-2 px-3 py-2 hover:bg-vs-panel transition-colors"
-            >
-              <span className="text-vs-mute text-xs">{assetsCollapsed ? '▸' : '▾'}</span>
-              <span className="text-xs uppercase tracking-wide text-vs-mute">Assets</span>
-              {assets.length > 0 && <span className="text-[11px] text-vs-mute">({assets.length})</span>}
-            </button>
-            {!assetsCollapsed && (
-              <div className="px-3 pb-3 max-h-48 overflow-auto">
-                {assets.length === 0 ? (
-                  <div className="text-xs text-vs-mute">No assets provided.</div>
-                ) : (
-                  <ul className="space-y-0.5 font-mono text-xs">
-                    {(() => {
-                      const groups = new Map<string, ProjectAsset[]>()
-                      for (const a of assets) {
-                        const i = a.name.indexOf('/')
-                        const k = i === -1 ? '/' : a.name.slice(0, i)
-                        if (!groups.has(k)) groups.set(k, [])
-                        groups.get(k)!.push(a)
-                      }
-                      return Array.from(groups.entries())
-                        .sort((x, y) => (x[0] === '/' ? 1 : y[0] === '/' ? -1 : x[0].localeCompare(y[0])))
-                        .map(([key, items]) => (
-                          <li key={key}>
-                            <div className="text-vs-mute mt-2 mb-0.5">{key === '/' ? '(root)' : `📁 ${key}`}</div>
-                            <ul className="pl-3 space-y-0.5">
-                              {items.map(a => {
-                                const label = key === '/' ? a.name : a.name.slice(key.length + 1)
-                                return (
-                                  <li key={a.id} className="flex items-center gap-2 group">
-                                    <button
-                                      className="truncate text-left flex-1 hover:text-vs-text text-vs-text/80"
-                                      title={`Click to copy: ${a.name}`}
-                                      onClick={() => navigator.clipboard.writeText(a.name)}
-                                    >{label}</button>
-                                  </li>
-                                )
-                              })}
-                            </ul>
-                          </li>
-                        ))
-                    })()}
-                  </ul>
-                )}
-                <div className="text-[11px] text-vs-mute mt-3 leading-relaxed">
-                  Click a file to copy its path. Reference it like <code className="text-vs-text">&lt;img src="images/logo.png"&gt;</code>.
-                </div>
-              </div>
-            )}
-          </div>
-        </aside>
-        )}
-
-        {!sidebarOpen && !previewFull && (
-          <PanelRail label="Sidebar" icon="»" title="Show sidebar" side="left" onOpen={() => setSidebarOpen(true)} />
-        )}
-
-        {/* Sidebar drag handle */}
-        {sidebarOpen && !previewFull && (
-          <div
-            onPointerDown={e => startDrag(e, 'left', () => sidebarW, setSidebarW, 220, 560)}
-            {...resizeKeys('left', 'Sidebar width', sidebarW, setSidebarW, 220, 560)}
-            className="w-1 cursor-col-resize bg-transparent hover:bg-vs-accent/60 transition-colors"
-            title="Drag to resize"
-          />
-        )}
-
-        {/* Editor */}
-        {!previewFull && (
-        <section className="flex-1 flex flex-col min-w-0">
-          <div className="h-8 shrink-0 border-b border-vs-border bg-vs-sidebar flex items-stretch text-xs">
-          <div ref={tabBarRef} className="relative flex-1 min-w-0 flex items-stretch overflow-x-auto">
-            {openTabs.map(n => {
-              const base = n.includes('/') ? n.slice(n.lastIndexOf('/') + 1) : n
-              return (
-                <div
-                  key={n}
-                  data-tab={n}
-                  className={`group flex items-center border-r border-vs-border whitespace-nowrap ${active === n ? 'bg-vs-bg text-vs-text' : 'text-vs-mute hover:text-vs-text'}`}
-                  onAuxClick={e => { if (e.button === 1) closeTabs([n]) }}
-                >
-                  <button className="pl-3 pr-1 h-full" onClick={() => setActive(n)} title={n}>
-                    {base}
-                  </button>
-                  <button
-                    onClick={() => closeTabs([n])}
-                    className={`mr-1 w-5 h-5 grid place-items-center rounded hover:bg-vs-panel hover:text-vs-text ${active === n ? '' : 'opacity-0 group-hover:opacity-100 focus:opacity-100'}`}
-                    title={`Close ${base}`}
-                    aria-label={`Close ${n}`}
-                  >×</button>
-                </div>
-              )
-            })}
-          </div>
-          <div className="shrink-0 flex items-center gap-1 px-1 border-l border-vs-border">
-            <button
-              onClick={formatCode}
-              disabled={!active || files[active] == null}
-              className="px-2 h-6 rounded text-vs-mute hover:text-vs-text hover:bg-vs-panel disabled:opacity-40"
-              title="Format this file (fix indentation and spacing). Undo with Cmd/Ctrl + Z."
-            >Format</button>
-            <button
-              onClick={reloadEditor}
-              className="px-2 h-6 rounded text-vs-mute hover:text-vs-text hover:bg-vs-panel"
-              title="Restart only the code editor if it stops responding. Your code is kept; the page is not reloaded."
-            >⟳ Reload editor</button>
-          </div>
-          </div>
-          <div className="flex-1 min-h-0">
-            {active && files[active] != null
-              ? <CodeEditor key={editorKey} file={active} value={files[active]} onChange={v => updateFile(active, v)} contextMenu={!isExam}
-                  suggestions={allowsCodeSuggestions(assignment?.project.title)}
-                  onMount={(ed, monaco) => { editorRef.current = ed; monacoRef.current = monaco; trackerRef.current?.attachEditor(ed) }} />
-              : (
-                <div className="h-full grid place-items-center text-sm text-vs-mute">
-                  No file open. Pick a file from the sidebar.
-                </div>
-              )}
-          </div>
-          <ProblemsPanel files={fileNames} onGo={goToProblem} />
-        </section>
-        )}
-
-        {!previewOpen && (
-          <PanelRail label="Preview" icon="«" title="Show preview" side="right" onOpen={() => setPreviewOpen(true)} />
-        )}
-
-        {/* Preview drag handle */}
-        {previewOpen && !previewFull && (
-          <div
-            onPointerDown={e => startDrag(e, 'right', () => previewW, setPreviewW, 240, 1200)}
-            {...resizeKeys('right', 'Preview width', previewW, setPreviewW, 240, 1200)}
-            className="w-1 cursor-col-resize bg-transparent hover:bg-vs-accent/60 transition-colors"
-            title="Drag to resize"
-          />
-        )}
-
-        {/* Preview panel (normal or fullscreen) */}
-        {previewOpen && (
-          <section
-            className={previewFull
-              ? "fixed inset-0 z-40 bg-white flex flex-col"
-              : "border-l border-vs-border flex flex-col min-w-0 shrink-0 max-lg:max-w-[40vw] max-md:absolute max-md:inset-0 max-md:z-30 max-md:max-w-none max-md:!w-full max-md:bg-vs-bg"}
-            style={previewFull ? undefined : { width: previewW }}
-          >
-            <div className="h-8 shrink-0 border-b border-vs-border bg-vs-sidebar flex items-center justify-between px-2 text-xs text-vs-mute">
-              <div className="px-2">Preview</div>
-              <div className="flex items-center gap-1">
-                <button
-                  onClick={() => setPreviewFull(f => !f)}
-                  className="px-2 h-7 rounded hover:bg-vs-panel text-vs-mute hover:text-vs-text"
-                  title={previewFull ? 'Exit fullscreen (Esc)' : 'Fullscreen preview'}
-                >{previewFull ? '⤡ Exit' : '⤢ Fullscreen'}</button>
-                {!previewFull && (
-                  <button
-                    onClick={() => setPreviewOpen(false)}
-                    className="px-2 h-7 rounded hover:bg-vs-panel text-vs-mute hover:text-vs-text"
-                    title="Hide preview"
-                  >»</button>
-                )}
-              </div>
-            </div>
-            <div className="flex-1 min-h-0">
-              {assignment.project.project_type === 'react'
-                ? <Suspense fallback={<div className="p-4 text-vs-mute text-sm">Loading preview…</div>}><ErrorBoundary part="The preview"><ReactPreview files={files} assets={assets} approvedFrom={approvedPackagesFrom} /></ErrorBoundary></Suspense>
-                : <ErrorBoundary part="The preview"><Preview files={files} assets={assets} /></ErrorBoundary>}
-            </div>
-          </section>
-        )}
-      </div>
-      )}
-
-      {/* Expected output modal */}
-      {expectedOpen && assignment.project.expected_output_url && (
-        <Dialog
-          label="Expected output" onClose={() => setExpectedOpen(false)}
-          className="z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-6"
-        >
-          <div
-            className="w-full max-w-5xl max-h-[90vh] bg-vs-sidebar border border-vs-border rounded-lg shadow-2xl flex flex-col"
-          >
-            <header className="flex items-center justify-between px-6 py-3 border-b border-vs-border">
-              <div>
-                <div className="text-[11px] uppercase tracking-wide text-vs-mute">Expected output</div>
-                <h2 className="font-semibold text-vs-text">{assignment.project.title}</h2>
-              </div>
-              <div className="flex items-center gap-3">
-                <div className="flex items-center gap-1 border border-vs-border rounded">
-                  <button
-                    className="px-2 py-1 text-vs-text hover:bg-vs-panel disabled:opacity-40"
-                    title="Zoom out (-)"
-                    disabled={expectedZoom <= 0.25}
-                    onClick={() => zoomExpected(-1)}
-                  >−</button>
-                  <button
-                    className="px-2 py-1 text-xs text-vs-text hover:bg-vs-panel min-w-[3.5rem]"
-                    title="Reset to fit (0)"
-                    onClick={() => zoomExpected(0)}
-                  >{Math.round(expectedZoom * 100)}%</button>
-                  <button
-                    className="px-2 py-1 text-vs-text hover:bg-vs-panel disabled:opacity-40"
-                    title="Zoom in (+)"
-                    disabled={expectedZoom >= 4}
-                    onClick={() => zoomExpected(1)}
-                  >+</button>
-                </div>
-                <span className="text-xs text-vs-mute">Esc to close</span>
-                <button
-                  className="btn-ghost"
-                  onClick={() => setExpectedOpen(false)}
-                >Close ✕</button>
-              </div>
-            </header>
-            <div className="overflow-auto p-4 bg-vs-bg">
-              <img
-                src={assignment.project.expected_output_url}
-                alt="Expected output"
-                draggable={false}
-                className="block mx-auto h-auto rounded"
-                onLoad={e => setExpectedNatW(e.currentTarget.naturalWidth)}
-                style={{
-                  width: expectedNatW
-                    ? `calc(min(${expectedNatW}px, 100%) * ${expectedZoom})`
-                    : `${expectedZoom * 100}%`,
-                  maxWidth: 'none',
-                }}
-              />
-            </div>
-          </div>
-        </Dialog>
-      )}
-
-      {/* Reference reader modal */}
-      {referenceOpen && (() => {
-        const isReact = assignment.project.project_type === 'react'
-        const adminRef = assignment.project.reference_md?.trim()
-        const combinedRef = isReact
-          ? (adminRef ? `${adminRef}\n\n---\n\n${reactReferenceMd}` : reactReferenceMd)
-          : (adminRef || '')
-        if (!combinedRef) return null
-        return (
-          <Dialog
-            label="Reference" onClose={() => setReferenceOpen(false)}
-            className="z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-6"
-          >
-            <div
-              className="w-full max-w-3xl max-h-[85vh] bg-vs-sidebar border border-vs-border rounded-lg shadow-2xl flex flex-col"
-            >
-              <header className="flex items-center justify-between px-6 py-3 border-b border-vs-border">
-                <div>
-                  <div className="text-[11px] uppercase tracking-wide text-vs-mute">📖 Reference</div>
-                  <h2 className="font-semibold text-vs-text">{assignment.project.title}</h2>
-                </div>
-                <div className="flex items-center gap-3">
-                  <span className="text-xs text-vs-mute">Esc to close</span>
-                  <button
-                    className="btn-ghost"
-                    onClick={() => setReferenceOpen(false)}
-                  >Close ✕</button>
-                </div>
-              </header>
-              <div className="overflow-auto px-8 py-6">
-                <Markdown source={combinedRef} className="prose-md-lg" />
-              </div>
-            </div>
-          </Dialog>
-        )
-      })()}
-
-      {/* Problem reader modal */}
-      {problemOpen && (
-        <Dialog
-          label="Problem statement" onClose={() => setProblemOpen(false)}
-          className="z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-6"
-        >
-          <div
-            className="w-full max-w-3xl max-h-[85vh] bg-vs-sidebar border border-vs-border rounded-lg shadow-2xl flex flex-col"
-          >
-            <header className="flex items-center justify-between px-6 py-3 border-b border-vs-border">
-              <div>
-                <div className="text-[11px] uppercase tracking-wide text-vs-mute">Problem statement</div>
-                <h2 className="font-semibold text-vs-text">{assignment.project.title}</h2>
-              </div>
-              <div className="flex items-center gap-3">
-                <span className="text-xs text-vs-mute">Esc to close</span>
-                <button
-                  className="btn-ghost"
-                  onClick={() => setProblemOpen(false)}
-                >Close ✕</button>
-              </div>
-            </header>
-            <div className="overflow-auto px-8 py-6" data-exam-problem>
-              {assignment.project.description
-                ? <Markdown source={assignment.project.description} className="prose-md-lg" />
-                : <div className="text-vs-mute">No description provided.</div>}
-            </div>
-          </div>
-        </Dialog>
+        <CodeWorkspace
+          project={assignment.project} assets={assets} files={files} setFiles={setFiles} folders={folders} setFolders={setFolders}
+          run={run} onRun={runCode} locked={locked || remaining === 'Time up' || submitting} isExam={isExam}
+          suggestions={allowsCodeSuggestions(assignment.project.title)}
+          popupsInside={mustFullScreen} onPopup={() => { popupAt.current = Date.now() }}
+          activeRef={activeRef} onCopyPath={path => trackerRef.current?.allowPaste(path)}
+          onEditor={ed => { editorRef.current = ed; trackerRef.current?.attachEditor(ed) }}
+          roomForCamera={Boolean(proctoring?.enabled && camStream && trackingOn)}
+        />
       )}
     </div>
   )

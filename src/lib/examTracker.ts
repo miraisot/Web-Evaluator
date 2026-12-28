@@ -22,6 +22,10 @@ export interface ExamTracker {
   attachEditor(editor: MonacoEditor): void
   /** Log an event from elsewhere (camera proctoring) through the same queue. */
   record(kind: string, detail?: Detail): void
+  /** Full screen was left (true) or is back (false). `own`: their page's pop-up closed it. */
+  setOutOfFullScreen(out: boolean, own?: boolean): void
+  /** Text the page itself put on the clipboard: pasting it is allowed. */
+  allowPaste(text: string): void
   /** Send everything recorded so far (call before submitting: the server
    *  stops accepting events once the exam session has ended). */
   flushNow(): Promise<void>
@@ -55,6 +59,8 @@ export function startExamTracker(opts: {
   })()
   let keys = 0
   let awaySince: number | null = null
+  let outOfFullScreen = false // also counts as away, until they are back in it
+  let leftFullScreen = false  // this time away began or went on outside full screen
   let lastPasteAt = 0
   let stopped = false
   const disposers: (() => void)[] = []
@@ -99,7 +105,11 @@ export function startExamTracker(opts: {
     if (awaySince === null) return
     const away = Date.now() - awaySince
     awaySince = null
-    if (away >= AWAY_MIN_MS) {
+    if (leftFullScreen) {
+      // No notice: the exam was locked meanwhile, and said why.
+      leftFullScreen = false
+      push('focus_lost', { away_ms: Math.round(away), fullscreen: true })
+    } else if (away >= AWAY_MIN_MS) {
       push('focus_lost', { away_ms: Math.round(away) })
       opts.onAway?.(away)
     }
@@ -107,8 +117,8 @@ export function startExamTracker(opts: {
   // Clicking into the preview iframe blurs the window too; hasFocus() stays
   // true then, because focus is still inside this page.
   const onBlur = () => setTimeout(() => { if (!document.hasFocus()) markAway() }, 0)
-  const onFocus = () => markBack()
-  const onVisibility = () => (document.visibilityState === 'hidden' ? markAway() : markBack())
+  const onFocus = () => { if (!outOfFullScreen) markBack() }
+  const onVisibility = () => (document.visibilityState === 'hidden' ? markAway() : onFocus())
 
   // --- clipboard ------------------------------------------------------------
   const selectedText = (target: EventTarget | null): string => {
@@ -235,6 +245,12 @@ export function startExamTracker(opts: {
 
   return {
     record(kind, detail = {}) { push(kind, detail) },
+    setOutOfFullScreen(out, own = false) {
+      if (out && own) return
+      if (out && !outOfFullScreen) { outOfFullScreen = leftFullScreen = true; markAway() }
+      if (!out && outOfFullScreen) { outOfFullScreen = false; markBack() }
+    },
+    allowPaste: rememberCopy,
     attachEditor(editor) {
       const d1 = editor.onDidChangeModelContent(ev => {
         if (ev.isFlush || ev.isUndoing || ev.isRedoing) return

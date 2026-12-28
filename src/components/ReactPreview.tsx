@@ -6,6 +6,7 @@ import {
   useSandpack,
 } from '@codesandbox/sandpack-react'
 import type { FileMap, ProjectAsset } from '../lib/types'
+import type { ConsoleState, PreviewView } from './Preview'
 
 /**
  * Live preview for React projects — Monaco stays as the editor, Sandpack is
@@ -30,6 +31,9 @@ export default function ReactPreview({
   files,
   assets,
   approvedFrom,
+  view,
+  onConsole,
+  restart = 0,
 }: {
   files: FileMap
   assets: ProjectAsset[]
@@ -40,6 +44,11 @@ export default function ReactPreview({
    * only; the student's own package.json is never changed.
    */
   approvedFrom?: FileMap
+  /** Show only the page or only its console. Without it: the page, console below. */
+  view?: PreviewView
+  onConsole?: (s: ConsoleState) => void
+  /** Another number starts the page over although no file changed. */
+  restart?: number
 }) {
   // Sandpack wants leading-slash paths. Also replace any asset-path references
   // in CSS/JS with their public URL so students can `import logo from 'images/logo.png'`.
@@ -135,7 +144,7 @@ export default function ReactPreview({
 
   return (
     <SandpackProvider
-      key={JSON.stringify(Object.keys(sandpackFiles).sort())}
+      key={restart + JSON.stringify(Object.keys(sandpackFiles).sort())}
       template="react"
       files={sandpackFiles}
       customSetup={customSetup}
@@ -143,14 +152,14 @@ export default function ReactPreview({
       style={{ width: '100%', height: '100%' }}
     >
       <StartWhenMounted />
-      <div ref={wrapperRef} className="w-full h-full flex flex-col bg-white">
+      <div ref={wrapperRef} className="relative w-full h-full flex flex-col bg-white">
         {blocked.length > 0 && (
           <div className="shrink-0 px-3 py-1.5 text-xs bg-vs-panel text-warn border-b border-vs-border">
             Not on this exam's approved package list, so not installed: <b>{blocked.join(', ')}</b>.
             Ask your teacher if you need it.
           </div>
         )}
-        <div className="flex-1 min-h-0 relative">
+        <div className={`flex-1 min-h-0 relative ${view === 'console' ? 'invisible' : ''}`}>
           <SandpackPreview
             showNavigator
             showRefreshButton
@@ -158,7 +167,7 @@ export default function ReactPreview({
             style={{ height: '100%', width: '100%', border: 'none' }}
           />
         </div>
-        <ConsolePanel containerRef={wrapperRef} />
+        <ConsolePanel containerRef={wrapperRef} view={view} onConsole={onConsole} />
       </div>
     </SandpackProvider>
   )
@@ -202,7 +211,11 @@ const PREVIEW_MIN_H = 120
  * first output and on every new error. Once the student collapses it while
  * it has output, only errors reopen it. Open state and height persist.
  */
-function ConsolePanel({ containerRef }: { containerRef: RefObject<HTMLDivElement> }) {
+function ConsolePanel({ containerRef, view, onConsole }: {
+  containerRef: RefObject<HTMLDivElement>
+  view?: PreviewView
+  onConsole?: (s: ConsoleState) => void
+}) {
   const saved = (() => {
     try { return JSON.parse(localStorage.getItem(CONSOLE_PREFS_KEY) || '{}') } catch { return {} }
   })()
@@ -212,10 +225,14 @@ function ConsolePanel({ containerRef }: { containerRef: RefObject<HTMLDivElement
   const consoleRef = useRef<ComponentRef<typeof SandpackConsole>>(null)
   const prev = useRef(counts)
   const dismissed = useRef(false)
+  const tell = useRef(onConsole)
+  tell.current = onConsole
+  useEffect(() => { tell.current?.(counts) }, [counts])
 
   useEffect(() => {
+    if (view) return
     try { localStorage.setItem(CONSOLE_PREFS_KEY, JSON.stringify({ open, height })) } catch {}
-  }, [open, height])
+  }, [open, height, view])
 
   // Must be stable: SandpackConsole re-runs its effect (and calls this)
   // whenever the callback's identity changes, so an inline function plus
@@ -259,17 +276,18 @@ function ConsolePanel({ containerRef }: { containerRef: RefObject<HTMLDivElement
 
   return (
     <div
-      className="shrink-0 relative flex flex-col border-t border-vs-border bg-[#1e1e1e]"
-      style={open ? { height } : undefined}
+      className={view ? `absolute inset-0 flex flex-col bg-vs-bg ${view === 'console' ? '' : 'invisible'}`
+        : 'shrink-0 relative flex flex-col border-t border-vs-border bg-vs-bg'}
+      style={open && !view ? { height } : undefined}
     >
-      {open && (
+      {open && !view && (
         <div
           onPointerDown={startResize}
           className="absolute -top-1 left-0 right-0 h-2 z-10 cursor-row-resize hover:bg-vs-accent/60 transition-colors"
           title="Drag to resize"
         />
       )}
-      <div className="h-7 shrink-0 flex items-center justify-between bg-vs-sidebar text-xs text-vs-mute select-none">
+      {!view && <div className="h-7 shrink-0 flex items-center justify-between bg-vs-sidebar text-xs text-vs-mute select-none">
         <button
           onClick={toggle}
           className="flex-1 h-full flex items-center gap-2 px-3 text-left hover:text-vs-text"
@@ -292,12 +310,12 @@ function ConsolePanel({ containerRef }: { containerRef: RefObject<HTMLDivElement
             title="Clear console"
           >Clear</button>
         )}
-      </div>
+      </div>}
       {/* Always mounted so output is captured while collapsed. */}
-      <div className={open ? 'flex-1 min-h-0 relative' : 'hidden'}>
+      <div className={open || view ? 'flex-1 min-h-0 relative' : 'hidden'}>
         <SandpackConsole
           ref={consoleRef}
-          style={{ height: '100%', background: '#1e1e1e' }}
+          style={{ height: '100%', background: 'rgb(var(--c-bg))' }}
           showHeader={false}
           showResetConsoleButton={false}
           resetOnPreviewRestart

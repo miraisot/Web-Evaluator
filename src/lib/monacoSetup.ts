@@ -130,9 +130,28 @@ const IGNORED = [
   2741, 2559, 2739, 2740, // missing / extra JSX props without React types
 ]
 
+/** The editor in the colours of the site (the --c-… variables of index.css). */
+export const EDITOR_THEME = 'mirai'
+function defineTheme(monaco: Monaco) {
+  const css = getComputedStyle(document.documentElement)
+  const c = (name: string, alpha = '') => '#' + css.getPropertyValue(`--c-${name}`).trim().split(/\s+/)
+    .map(v => Number(v).toString(16).padStart(2, '0')).join('') + alpha
+  monaco.editor.defineTheme(EDITOR_THEME, {
+    base: 'vs-dark', inherit: true, rules: [],
+    colors: {
+      'editor.background': c('bg'), 'editorGutter.background': c('bg'),
+      'editorLineNumber.foreground': c('line'), 'editorLineNumber.activeForeground': c('text'),
+      'editor.lineHighlightBackground': c('sidebar'), 'editor.lineHighlightBorder': c('sidebar'),
+      'editorWidget.background': c('sidebar'), 'editorWidget.border': c('border'),
+      'editorIndentGuide.background1': c('border', '80'), 'scrollbarSlider.background': c('border', 'b0'),
+    },
+  })
+}
+
 export function configureMonaco(monaco: Monaco) {
   if (configured) return
   configured = true
+  defineTheme(monaco)
   // The CDN fallback copy keeps suggestions off everywhere: the switch is only
   // known to work with the bundled editor.
   const gated = bundleLoaded
