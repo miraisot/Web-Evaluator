@@ -109,6 +109,7 @@ export default function CodeReplay({ assignmentId, studentId, events }: {
           Since the previous snapshot: {between.map(e => {
             const d = e.detail || {}
             if (e.kind === 'focus_lost') return `left ${d.fullscreen ? 'full screen' : 'the window'} ${Math.round(Number(d.away_ms || 0) / 1000)} s`
+            if (e.kind === 'paste' && d.blocked) return d.kind === 'file_or_image' ? 'tried to paste a file (blocked)' : `tried to ${d.kind === 'drop' ? 'drop' : 'paste'} ${d.chars} chars (blocked)`
             if (e.kind === 'copy') return `copied ${d.chars} chars from the page`
             return `${e.kind === 'paste' ? 'pasted' : 'inserted without typing'} ${d.chars} chars${d.file ? ` into ${d.file}` : ''}`
           }).join('; ')}
