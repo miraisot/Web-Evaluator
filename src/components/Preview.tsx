@@ -3,6 +3,7 @@ import type { FileMap, ProjectAsset } from '../lib/types'
 import HtmlConsole, { CONSOLE_MAX, consoleBridge, type ConsoleEntry } from './HtmlConsole'
 import { guardLoops } from '../lib/loopGuard'
 import { ISOLATION_SHIM, REVIEW_SANDBOX, STUDENT_SANDBOX } from '../lib/previewIsolation'
+import { describePlace, HIDES_ERRORS, markInlineScripts, scriptsToBlobs, type ErrorPlace, type Scripts } from '../lib/scriptLines'
 
 /**
  * Live preview: builds one page from the file map and shows it in an iframe
@@ -24,6 +25,8 @@ export default function Preview({ files, assets, isolated = false }: {
   const runRef = useRef(0)
   const pending = useRef<ConsoleEntry[]>([])
   const nextId = useRef(0)
+  // What is showing now, to find the file and line of an error in it.
+  const shown = useRef<{ scripts: Scripts; files: FileMap }>({ scripts: { page: '', blobs: new Map() }, files: {} })
   const [entries, setEntries] = useState<ConsoleEntry[]>([])
   const [hasJs, setHasJs] = useState(false)
   // The frame is loaded once; until it says it is ready the page waits here.
@@ -42,7 +45,7 @@ export default function Preview({ files, assets, isolated = false }: {
   }, [frameTry])
 
   useEffect(() => {
-    const html = files['index.html'] ?? ''
+    const html = markInlineScripts(files['index.html'] ?? '')
     const assetMap = new Map(assets.map(a => [a.name, a.public_url]))
 
     // Normalize an href/src value against a base path (the referrer file's dir)
@@ -81,6 +84,13 @@ export default function Preview({ files, assets, isolated = false }: {
           return url ? m.replace(src, url) : m
         }
       )
+      // Any other script on this site is a file that does not exist. The server would
+      // answer with a web page: "Unexpected token '<'".
+      .replace(
+        /<script\b[^>]*\ssrc\s*=\s*["']?([^"'\s>]*)["']?[^>]*>\s*<\/script>/gi,
+        (m, src) => (/^([a-z][a-z\d+.-]*:|\/\/)/i.test(src) || assetMap.has(normalize(src)) ? m
+          : `<script>console.error(${JSON.stringify(`index.html links the script "${src}", but there is no such .js file. Your .js files: ${Object.keys(files).filter(f => f.endsWith('.js')).join(', ') || 'none'}`).replace(/</g, '\\u003c')})<\/script>`)
+      )
       .replace(/(src|href)=["']([^"']+)["']/gi, (m, attr, val) => {
         const key = normalize(val)
         const u = assetMap.get(key)
@@ -91,7 +101,7 @@ export default function Preview({ files, assets, isolated = false }: {
     const rootCss = files['styles.css']
     const rootJs = files['script.js']
     if (rootCss && !new RegExp(`data-src="styles\\.css"`).test(doc)) doc += `\n<style>${rootCss}</style>`
-    if (rootJs  && !new RegExp(`data-src="script\\.js"`).test(doc))  doc += `\n<script>${rootJs}<\/script>`
+    if (rootJs  && !new RegExp(`data-src="script\\.js"`).test(doc))  doc += `\n<script data-src="script.js">${rootJs}<\/script>`
 
     // The console only matters when the page runs JavaScript.
     const runsJs = /<script\b/i.test(doc)
@@ -107,10 +117,15 @@ export default function Preview({ files, assets, isolated = false }: {
       const page = !bridge ? doc
         : /<head[^>]*>/i.test(doc) ? doc.replace(/<head[^>]*>/i, h => h + bridge)
         : bridge + doc
+      for (const url of shown.current.scripts.blobs.keys()) URL.revokeObjectURL(url)
+      // The admins' sealed-off preview may not load blobs of this page.
+      const scripts = HIDES_ERRORS && !isolated ? scriptsToBlobs(page) : { page, blobs: new Map() }
+      shown.current = { scripts, files }
+      ;(window as unknown as { __previewCode: unknown }).__previewCode = (url: string) => scripts.blobs.get(url)?.code
       pending.current = []
       setEntries([])
       setHasJs(runsJs)
-      latest.current = page
+      latest.current = scripts.page
       show()
     }, 600)
     return () => window.clearTimeout(timer)
@@ -137,7 +152,7 @@ export default function Preview({ files, assets, isolated = false }: {
       }
       // The page was left through a link or form (InsidePreview.tsx).
       if ((e.data as { __previewReload?: boolean } | null)?.__previewReload) { show(); return }
-      const d = e.data as { __examConsole?: number; level?: string; text?: unknown } | null
+      const d = e.data as { __examConsole?: number; level?: string; text?: unknown; places?: ErrorPlace[] } | null
       if (!d || d.__examConsole !== runRef.current) return
       if (d.level === 'clear') {
         pending.current = []
@@ -145,7 +160,7 @@ export default function Preview({ files, assets, isolated = false }: {
         return
       }
       const level = (['log', 'info', 'warn', 'error', 'debug'] as const).find(l => l === d.level) ?? 'log'
-      pending.current.push({ id: nextId.current++, level, text: String(d.text ?? '') })
+      pending.current.push({ id: nextId.current++, level, text: String(d.text ?? '') + describePlace(d.places, shown.current.scripts, shown.current.files) })
       if (!flushTimer) flushTimer = window.setTimeout(flush, 100)
     }
     window.addEventListener('message', onMessage)
