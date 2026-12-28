@@ -286,6 +286,21 @@ export function categoryFor(project: Pick<Project, 'category' | 'title'> | null 
   return (project.title || '').toUpperCase().includes('SAMPLE') ? 'Bi-Weekly' : 'Mid-Term'
 }
 
+/** Homework stays open for days; a test that closes sooner than this is an exam. */
+export const EXAM_MAX_HOURS = 12
+/**
+ * Exam rules (integrity notice, full screen, no outside pastes) or homework?
+ * Not by category alone: new projects start in "Assignments", so real exams
+ * are often left there.
+ */
+export function isExamTest(
+  a: Pick<Assignment, 'starts_at' | 'ends_at' | 'seb_config_id' | 'require_admission'>,
+  project: Pick<Project, 'category' | 'title'> | null | undefined,
+): boolean {
+  const hours = (new Date(a.ends_at).getTime() - new Date(a.starts_at).getTime()) / 3_600_000
+  return Boolean(a.seb_config_id) || Boolean(a.require_admission) || hours <= EXAM_MAX_HOURS || categoryFor(project) !== 'Assignments'
+}
+
 // Back-compat: default export used by code that doesn't know the project type.
 export const RUBRIC: RubricCriterion[] = HTML_RUBRIC
 export const RUBRIC_MAX = HTML_RUBRIC.reduce((n, r) => n + r.max, 0)

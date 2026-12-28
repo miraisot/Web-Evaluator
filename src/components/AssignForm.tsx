@@ -7,7 +7,7 @@ import type { AssignmentRow } from '../lib/testGroups'
 import { formatDuration, prettyLocal, toLocalInput } from '../lib/when'
 import Field, { focusFirstError, isEmail } from './Field'
 import type { AttendanceMode, Campus, Project, SebConfig } from '../lib/types'
-import { BATCHES, CAMPUSES } from '../lib/types'
+import { BATCHES, CAMPUSES, EXAM_MAX_HOURS, isExamTest } from '../lib/types'
 
 type Mode = 'emails' | 'roster' | 'public'
 export interface AssignStart {
@@ -35,7 +35,7 @@ const chip = (on: boolean) => `px-3 py-1.5 rounded border text-sm ${on ? 'bg-vs-
 
 /** Gives one project to students: what, who, when and under which exam rules. */
 export default function AssignForm({ projects, rows, sebConfigs, hasDuringColumn, start, onDone, onCancel }: {
-  projects: Pick<Project, 'id' | 'title'>[]
+  projects: Pick<Project, 'id' | 'title' | 'category'>[]
   /** What is assigned already, to say who gets new times instead of a new test. */
   rows: AssignmentRow[]
   sebConfigs: SebConfig[]
@@ -161,9 +161,11 @@ export default function AssignForm({ projects, rows, sebConfigs, hasDuringColumn
     return null
   }
 
-  const title = projects.find(p => p.id === projectId)?.title
+  const project = projects.find(p => p.id === projectId)
+  const title = project?.title
   const who = mode === 'public' ? 'every signed-in student' : `${list.length} student${list.length === 1 ? '' : 's'}`
   const timesOk = !!starts && !!ends && new Date(ends) > new Date(starts)
+  const exam = timesOk && !!project && isExamTest({ starts_at: starts, ends_at: ends, seb_config_id: sebConfigId || null, require_admission: attendanceMode !== 'off' }, project)
 
   return (
     <form onSubmit={create} noValidate className="card !border-vs-accent space-y-6">
@@ -267,6 +269,16 @@ export default function AssignForm({ projects, rows, sebConfigs, hasDuringColumn
                 <option value="during">During exam: only Present students are counted</option>
               </select>
             </Field>
+            {project && timesOk && (
+              <p className="text-sm">
+                <b>{sebConfigId ? 'Exam in Safe Exam Browser' : exam ? 'Exam in full screen' : 'Homework, no full screen'}</b>
+                <span className="block text-xs text-vs-mute">
+                  {sebConfigId ? 'It locks the screen by itself.'
+                    : exam ? 'Students need a computer. Outside full screen the exam is locked and the clock goes on.'
+                    : `For an exam, close it within ${EXAM_MAX_HOURS} hours or change the project's category to Bi-Weekly or Mid-Term.`}
+                </span>
+              </p>
+            )}
           </Step>
         </div>
       </div>

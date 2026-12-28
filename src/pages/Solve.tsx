@@ -24,7 +24,7 @@ import { startExamTracker, type ExamTracker } from '../lib/examTracker'
 import ExamStartCheck, { type ProctoringSettings } from '../components/ExamStartCheck'
 import ProctoringPanel, { type ProctoringPanelHandle } from '../components/ProctoringPanel'
 import type { Assignment, FileMap, MyAttendance, Project, ProjectAsset, ProjectType } from '../lib/types'
-import { allowsCodeSuggestions, attendanceModeOf, categoryFor } from '../lib/types'
+import { allowsCodeSuggestions, attendanceModeOf, isExamTest } from '../lib/types'
 import AttendanceBadge, { attendanceSentence } from '../components/AttendanceBadge'
 
 type AssignmentRow = Assignment & { project: Project }
@@ -496,10 +496,9 @@ export default function Solve() {
   const activeRef = useRef('')
   const examOpenNow = Boolean(assignment) && Date.now() <= new Date(assignment!.ends_at).getTime()
   // Exam rules (integrity notice, blocked outside pastes, away warning, no
-  // right-click menu) apply to exams: SEB-locked assignments or anything not
-  // in the "Assignments" (homework / practice) category. Activity is still
-  // logged for every assignment.
-  const isExam = Boolean(assignment) && (Boolean(assignment!.seb_config_id) || categoryFor(assignment!.project) !== 'Assignments')
+  // right-click menu, full screen) apply to exams, not to homework: see
+  // isExamTest. Activity is still logged for every assignment.
+  const isExam = Boolean(assignment) && isExamTest(assignment!, assignment!.project)
   const requiresStartCheck = isExam || Boolean(proctoring?.enabled)
   // The integrity notice (and camera check) must be passed before the exam shows.
   const needsStartCheck = Boolean(assignment) && !loading && !gateError && !err && !alreadySubmittedAt

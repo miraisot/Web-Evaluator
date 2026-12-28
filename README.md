@@ -66,8 +66,9 @@ npm run dev              # http://localhost:5173
 - Click **Open** during the window → the question on the left, the code on
   the right with a tab per file (HTML, CSS, JS) and the output with its console
   below. **Run** (Ctrl + Enter) at the top runs the code, **Submit** hands it in. Work is auto-saved to `localStorage` as you type.
-- **Exams** (everything outside the "Assignments" category, and every camera or
-  Safe Exam Browser exam) run in full screen. Outside it the exam is covered and
+- **Exams** (open for 12 hours or less, or with attendance, camera or Safe Exam
+  Browser, or outside the "Assignments" category; see `isExamTest`) run in full
+  screen. Outside it the exam is covered and
   nothing can be typed while the clock goes on; each time is recorded under
   Exam activity. Safe Exam Browser locks the screen itself, so the rule does not
   apply there. Never use `alert`, `confirm` or `prompt` on the exam page: they

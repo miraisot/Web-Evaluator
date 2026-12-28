@@ -1,6 +1,7 @@
 // The coding exam page: tabs, Run, and time spent outside full screen.
 import { readdirSync, readFileSync } from 'node:fs'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { isExamTest } from '../src/lib/types'
 import { nextRun, showsNothing, tabLabel, tabOrder, withAllThree } from '../src/lib/codeQuestion'
 
 const sent = vi.hoisted(() => [] as { kind: string; detail: Record<string, unknown> }[])
@@ -12,6 +13,16 @@ it('always has an HTML, a CSS and a JS tab, in that order', () => {
   expect(withAllThree(own)).toEqual(own)
   expect(tabOrder(Object.keys(own))).toEqual(['index.html', 'about.html', 'main.css', 'app.js'])
   expect(Object.keys(own).map(f => tabLabel(f, Object.keys(own)))).toEqual(['CSS', 'index.html', 'about.html', 'JS'])
+})
+
+it('a test with a time limit is an exam, also in the default category', () => {
+  const open = (hours: number, more = {}) => ({ starts_at: '2026-12-28T10:00:00Z', ends_at: new Date(Date.parse('2026-12-28T10:00:00Z') + hours * 3_600_000).toISOString(), ...more })
+  const homework = { title: 'JU End Sem Set A Q1', category: 'Assignments' as const }
+  expect([0.5, 2, 4, 12].map(h => isExamTest(open(h), homework))).toEqual([true, true, true, true])
+  expect([13, 24, 48, 336].map(h => isExamTest(open(h), homework))).toEqual([false, false, false, false])
+  expect(isExamTest(open(336, { require_admission: true }), homework)).toBe(true)
+  expect(isExamTest(open(336, { seb_config_id: 's' }), homework)).toBe(true)
+  expect(isExamTest(open(336), { title: 'x', category: 'Mid-Term' })).toBe(true)
 })
 
 it('Run uses the files of that moment, and starts over when nothing changed', () => {
