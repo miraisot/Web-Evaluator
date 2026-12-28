@@ -15,7 +15,7 @@ const HEX64 = /^[0-9a-f]{64}$/
 
 // Safe Exam Browser configs (one per hand-out .seb file) and live exam
 // activity. An assignment linked to a config can only be taken in SEB started
-// with exactly that .seb file (Admin → Assignments → "Safe Exam Browser").
+// with exactly that .seb file (Admin → Assigned tests → "Safe Exam Browser").
 export default function ExamSecurity() {
   const [configs, setConfigs] = useState<SebConfig[]>([])
   const [usage, setUsage] = useState<Record<string, number>>({})

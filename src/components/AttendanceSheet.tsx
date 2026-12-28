@@ -83,7 +83,7 @@ const clock = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: 'num
 
 
 const REASON: Record<string, string> = {
-  results_released: 'results for this exam are already released. Hide results (Admin → Assignments) to change attendance.',
+  results_released: 'results for this exam are already released. Hide the marks (Admin → Assigned tests) to change attendance.',
   not_assigned: 'this student is not assigned to the exam.',
   bad_status: 'unknown status.',
 }
@@ -384,7 +384,7 @@ export default function AttendanceSheet() {
       <div className="space-y-3">
         {dayBar}
         {loading ? <SkeletonList rows={2} /> : loadError ? <LoadError what="attendance" message={loadError} onRetry={() => void loadExams()} /> : <div className="text-xs text-vs-mute">
-          No exams take attendance on this day. Set <b>Attendance</b> on Admin → Assignments to <b>Before exam</b> (invigilator allows
+          No exams take attendance on this day. Set <b>Attendance</b> on Admin → Assigned tests to <b>Before exam</b> (invigilator allows
           entry) or <b>During exam</b> (students start at once; only students marked Present are counted).
         </div>}
       </div>
@@ -471,7 +471,7 @@ export default function AttendanceSheet() {
       </div>
 
       {locked && (
-        <div className="text-xs text-warn">Results for this exam are released, so attendance is locked. Hide results on Admin → Assignments to change it.</div>
+        <div className="text-xs text-warn">Results for this exam are released, so attendance is locked. Hide the marks on Admin → Assigned tests to change it.</div>
       )}
 
       {/* Totals: always visible */}
