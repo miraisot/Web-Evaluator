@@ -46,7 +46,7 @@ export default function FullScreenLock({ started, popup, remaining }: {
               {started ? 'Return to full screen' : 'Enter full screen'}
             </button>
           )}
-          {refused && <p className="text-sm text-warn" role="alert">The browser refused. Press the button again, or press F11 first. If it still does not work, raise your hand.</p>}
+          {refused && <p className="text-sm text-warn" role="alert">This browser did not open full screen. Press the button again. If it still does not work, open the exam in Chrome or Edge, or raise your hand.</p>}
         </div>
       </div>
     </Dialog>

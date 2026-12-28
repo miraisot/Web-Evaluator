@@ -513,6 +513,7 @@ export default function Solve() {
     ].join('\n')
     const tracker = startExamTracker({
       assignmentId: assignment.id,
+      studentId: profile?.id,
       activeFile: () => activeRef.current,
       problemText: () => problem,
       blockOutside: isExam,
@@ -527,7 +528,7 @@ export default function Solve() {
     trackerRef.current = tracker
     if (editorRef.current) tracker.attachEditor(editorRef.current)
     return () => { tracker.stop(); trackerRef.current = null }
-  }, [trackingOn, assignment, isExam])
+  }, [trackingOn, assignment, isExam, profile?.id])
 
   // Exams run in full screen. Outside it the exam is covered and nothing can be
   // typed, while the clock goes on. Safe Exam Browser fills the screen by itself.

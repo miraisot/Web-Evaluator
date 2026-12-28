@@ -41,6 +41,8 @@ const norm = (s: string) => s.replace(/\s+/g, ' ').trim()
 
 export function startExamTracker(opts: {
   assignmentId: string
+  /** Whose events these are: what a reload cut off is kept for them only. */
+  studentId?: string
   activeFile: () => string
   problemText: () => string
   /** The student came back after leaving the exam window (for a warning). */
@@ -51,6 +53,18 @@ export function startExamTracker(opts: {
   blockOutside?: boolean
 }): ExamTracker {
   const queue: TrackedEvent[] = []
+  // A reload or a closed tab cancels the last request, so what is still
+  // waiting is kept on this computer and sent when the exam opens again.
+  const unsentKey = opts.studentId ? `web-eval:unsent:${opts.assignmentId}:${opts.studentId}` : null
+  const takeUnsent = () => {
+    if (!unsentKey) return []
+    try {
+      const v = JSON.parse(localStorage.getItem(unsentKey) || '[]')
+      localStorage.removeItem(unsentKey)
+      return Array.isArray(v) ? (v as TrackedEvent[]) : []
+    } catch { return [] }
+  }
+  queue.push(...takeUnsent())
   // Text copied inside the exam page: pasting it is normal editing. Kept for
   // the browser tab (sessionStorage) so a reload doesn't block it.
   const copiesKey = `web-eval:copies:${opts.assignmentId}`
@@ -72,14 +86,16 @@ export function startExamTracker(opts: {
   }
 
   let flushing = false
+  let sending: TrackedEvent[] = []
   /** Sends up to 100 queued events. False = the server didn't take them
    *  (they go back to the front of the queue and are retried later). */
   async function flush(): Promise<boolean> {
     if (flushing || !queue.length) return true
     flushing = true
-    const batch = queue.splice(0, 100)
+    const batch = sending = queue.splice(0, 100)
     const { error } = await supabase.rpc('log_client_events', { p_assignment: opts.assignmentId, p_events: batch })
     if (error) queue.unshift(...batch.slice(0, Math.max(0, 500 - queue.length))) // retry later
+    sending = []
     flushing = false
     return !error
   }
@@ -225,9 +241,24 @@ export function startExamTracker(opts: {
   // longer (60 s, 120 s) instead of retrying into a struggling server. Events
   // wait in the queue meanwhile, and submit / page close still send them.
   const stopFlushing = repeatEvery(flush, { baseMs: FLUSH_MS, jitterMs: 10_000, maxMs: 120_000 })
-  const onPageHide = () => { markBack(); if (keys > 0) push('activity', { keys }); keys = 0; void flush() }
+  const closeOff = () => { markBack(); if (keys > 0) push('activity', { keys }); keys = 0 }
+  const onPageHide = () => {
+    closeOff()
+    const waiting = [...sending, ...queue]
+    if (unsentKey && waiting.length) {
+      try { localStorage.setItem(unsentKey, JSON.stringify(waiting)); return } catch { /* full: try to send */ }
+    }
+    void flush()
+  }
+  // The browser kept the page and shows it again: the queue is still here.
+  const onPageShow = (e: PageTransitionEvent) => {
+    if (!e.persisted) return
+    takeUnsent()
+    if (outOfFullScreen) { leftFullScreen = true; markAway() }
+  }
   window.addEventListener('pagehide', onPageHide)
-  disposers.push(() => { clearInterval(activityTimer); stopFlushing(); window.removeEventListener('pagehide', onPageHide) })
+  window.addEventListener('pageshow', onPageShow)
+  disposers.push(() => { clearInterval(activityTimer); stopFlushing(); window.removeEventListener('pagehide', onPageHide); window.removeEventListener('pageshow', onPageShow) })
 
   // Start marker (lets the admin tell "no events" from "not tracked") + screens.
   const isExtended = () => (window.screen as Screen & { isExtended?: boolean }).isExtended === true
@@ -248,7 +279,7 @@ export function startExamTracker(opts: {
     setOutOfFullScreen(out, own = false) {
       if (out && own) return
       if (out && !outOfFullScreen) { outOfFullScreen = leftFullScreen = true; markAway() }
-      if (!out && outOfFullScreen) { outOfFullScreen = false; markBack() }
+      if (!out && outOfFullScreen) { outOfFullScreen = false; markBack(); void flush() }
     },
     allowPaste: rememberCopy,
     attachEditor(editor) {
@@ -287,7 +318,8 @@ export function startExamTracker(opts: {
       }
     },
     stop() {
-      onPageHide()
+      closeOff()
+      void flush()
       stopped = true
       disposers.splice(0).forEach(d => d())
     },

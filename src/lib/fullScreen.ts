@@ -16,8 +16,11 @@ export async function enterFullScreen(): Promise<boolean> {
   if (isFullScreen()) return true
   const root = document.documentElement as El
   try {
-    if (root.requestFullscreen) await root.requestFullscreen({ navigationUI: 'hide' })
-    else root.webkitRequestFullscreen?.()
+    if (root.requestFullscreen) {
+      // Some built-in browsers never answer; the student must still be told.
+      const answer = root.requestFullscreen({ navigationUI: 'hide' }).then(() => true)
+      if (!await Promise.race([answer, new Promise<boolean>(r => setTimeout(() => r(isFullScreen()), 3000))])) return false
+    } else root.webkitRequestFullscreen?.()
   } catch { return false }
   // Chrome and Edge: Esc then closes a window or a menu of the page, and only
   // holding it down leaves full screen. Elsewhere Esc leaves at once.

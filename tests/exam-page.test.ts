@@ -49,12 +49,14 @@ it('the exam page never opens a browser pop-up: it would close full screen', () 
 const listeners: Record<string, (() => void)[]> = {}
 const page = { addEventListener: (k: string, f: () => void) => { (listeners[k] ??= []).push(f) }, removeEventListener: () => {} }
 let focused = true
-const fire = (k: string) => { listeners[k]?.forEach(f => f()); vi.advanceTimersByTime(1) }
+const fire = (k: string, e = {}) => { listeners[k]?.forEach(f => (f as (e: object) => void)(e)); vi.advanceTimersByTime(1) }
 beforeEach(() => {
   vi.useFakeTimers(); sent.length = 0; focused = true
   for (const k of Object.keys(listeners)) delete listeners[k]
   vi.stubGlobal('window', { ...page, screen: { width: 1, height: 1 } })
   vi.stubGlobal('document', { ...page, hasFocus: () => focused, visibilityState: 'visible' })
+  const kept = new Map<string, string>()
+  vi.stubGlobal('localStorage', { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => { kept.set(k, v) }, removeItem: (k: string) => { kept.delete(k) } })
   vi.stubGlobal('sessionStorage', { getItem: () => null, setItem: () => {} })
 })
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals() })
@@ -83,4 +85,35 @@ it('records time outside full screen once, also when the window was left too', a
   expect(lost()).toHaveLength(2)
   expect(lost()[1].fullscreen).toBeUndefined()
   expect(onAway).toHaveBeenCalledTimes(1)
+})
+
+it('a reload does not lose what was not sent yet, and only its owner sends it', async () => {
+  const { startExamTracker } = await import('../src/lib/examTracker')
+  const open = (studentId: string) => startExamTracker({ assignmentId: 'a', studentId, activeFile: () => '', problemText: () => '' })
+  const lost = () => sent.filter(e => e.kind === 'focus_lost')
+  const settle = () => vi.advanceTimersByTimeAsync(300)
+
+  open('s1').setOutOfFullScreen(true); await settle()
+  vi.advanceTimersByTime(4000)
+  fire('pagehide') // reloaded while the exam was locked
+  await settle()
+  expect(lost()).toHaveLength(0)
+  for (const k of Object.keys(listeners)) delete listeners[k]
+
+  open('s2'); await settle()
+  expect(lost()).toHaveLength(0)
+  open('s1'); await settle()
+  expect(lost()).toHaveLength(1)
+  expect(lost()[0].detail).toMatchObject({ fullscreen: true })
+  open('s1'); await settle()
+  expect(lost()).toHaveLength(1)
+})
+
+it('coming back to full screen is sent at once', async () => {
+  const { startExamTracker } = await import('../src/lib/examTracker')
+  const t = startExamTracker({ assignmentId: 'a', studentId: 's1', activeFile: () => '', problemText: () => '' })
+  await vi.advanceTimersByTimeAsync(300)
+  t.setOutOfFullScreen(true); vi.advanceTimersByTime(2500); t.setOutOfFullScreen(false)
+  await vi.advanceTimersByTimeAsync(300)
+  expect(sent.filter(e => e.kind === 'focus_lost')).toHaveLength(1)
 })
