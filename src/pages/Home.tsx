@@ -80,8 +80,11 @@ export default function Home() {
       }
       if (cancelled) return
 
-      const a = [...(open as unknown as Row[]), ...closed].sort((x, y) =>
-        x.starts_at < y.starts_at ? -1 : x.starts_at > y.starts_at ? 1 : x.id < y.id ? -1 : 1)
+      // Newest first, and what is open now above everything else.
+      const at = Date.now()
+      const isOpen = (r: Row) => new Date(r.starts_at).getTime() <= at && at <= new Date(r.ends_at).getTime()
+      const a = [...(open as unknown as Row[]), ...closed].sort((x, y) => Number(isOpen(y)) - Number(isOpen(x))
+        || new Date(y.starts_at).getTime() - new Date(x.starts_at).getTime() || (x.id < y.id ? -1 : 1))
       setRows(a)
       setAttendance(att)
       const map: Record<string, string> = {}

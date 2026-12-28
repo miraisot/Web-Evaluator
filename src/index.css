@@ -59,6 +59,8 @@ input, select, textarea, button { font-family: inherit; }
 
 .btn        { @apply px-3 py-1.5 rounded bg-vs-accent bg-gradient-to-r from-mirai-blue to-mirai-teal text-white text-sm font-medium hover:brightness-110 disabled:opacity-50; }
 .btn-ghost  { @apply px-3 py-1.5 rounded text-sm hover:bg-vs-panel text-vs-text border border-vs-line; }
+.btn-ghost.text-bad  { color: rgb(var(--c-bad)); }
+.btn-ghost.text-warn { color: rgb(var(--c-warn)); }
 /* The answer to a press comes at once, before the server's. */
 .btn:active:enabled, .btn-ghost:active:enabled, a.btn:active, a.btn-ghost:active { transform: scale(.97); filter: brightness(.85); }
 .input      { @apply bg-vs-panel border border-vs-line rounded px-2 py-1 text-sm text-vs-text focus:border-vs-accent w-full; }

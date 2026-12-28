@@ -3,6 +3,7 @@ import { Link, NavLink, Outlet, useLocation } from 'react-router-dom'
 import { useAuth } from '../../lib/auth'
 import BrandLogo from '../../components/BrandLogo'
 import ErrorBoundary from '../../components/ErrorBoundary'
+import GradingBar from '../../components/GradingBar'
 import SkipLink from '../../components/SkipLink'
 import { SkeletonList } from '../../components/ListStates'
 
@@ -29,7 +30,7 @@ export default function AdminLayout() {
           <BrandLogo label="Mirai Evaluation · Admin" />
           <nav className="order-last lg:order-none w-full lg:w-auto flex items-center gap-1 overflow-x-auto">
             <NavLink to="/admin/projects" className={tab}>Projects</NavLink>
-            <NavLink to="/admin/assignments" className={tab}>Assignments</NavLink>
+            <NavLink to="/admin/assignments" className={tab}>Assigned tests</NavLink>
             <NavLink to="/admin/submissions" className={tab}>Submissions</NavLink>
             <NavLink to="/admin/exam-security" className={tab}>Exam security</NavLink>
             <NavLink to="/admin/system" className={tab}>System</NavLink>
@@ -48,6 +49,7 @@ export default function AdminLayout() {
             <button className="btn-ghost" onClick={later}>Later</button>
           </div>
         )}
+        <GradingBar />
         {/* The header stays while a page's code loads; each page fades in. */}
         <Suspense fallback={<SkeletonList rows={5} />}>
           <div key={pathname} className="fade-in"><ErrorBoundary part="This page"><Outlet /></ErrorBoundary></div>

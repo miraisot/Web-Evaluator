@@ -15,6 +15,10 @@ const ReactPreview = lazy(() => import('../../components/ReactPreview'))
 import QuizReview from '../../components/QuizReview'
 import type { Evaluation, Profile, ProjectAsset, ProjectType, Submission } from '../../lib/types'
 import { rubricFor } from '../../lib/types'
+import { gradeSubmission } from '../../lib/aiGrade'
+import { useGradingRun } from '../../lib/gradingRun'
+import { usePageState } from '../../lib/pageState'
+import { askGradingInstructions } from '../../components/askGradingInstructions'
 
 type Row = Submission & {
   assignment: {
@@ -35,7 +39,14 @@ export default function SubmissionView() {
   const [loadError, setLoadError] = useState<string | null>(null)
   const [reloadKey, setReloadKey] = useState(0)
 
+  // The list this one was opened from, for the previous and next student.
+  const [order] = usePageState<string[]>('subs.order', [])
+  const at = order.indexOf(id ?? '')
+  const prev = order[at - 1], next = at === -1 ? undefined : order[at + 1]
+
   // Grading state
+  const [aiBusy, setAiBusy] = useState(false)
+  const batchRunning = useGradingRun().running
   const [evalRow, setEvalRow] = useState<Evaluation | null>(null)
   const rubric = useMemo(() => rubricFor(row?.assignment.project.project_type, row?.assignment.project.title), [row?.assignment.project.project_type, row?.assignment.project.title])
   const rubricMax = useMemo(() => rubric.reduce((n, r) => n + r.max, 0), [rubric])
@@ -71,19 +82,41 @@ export default function SubmissionView() {
       const first = preferred.find(n => names.includes(n)) ?? names[0]
       if (first) setActive(first)
       setAssets((a as ProjectAsset[]) || [])
-      const rubricForThis = rubricFor(r.assignment.project.project_type, r.assignment.project.title)
-      if (ev) {
-        const e = ev as Evaluation
-        setEvalRow(e)
-        setFeedback(e.feedback || '')
-        setScores(Object.fromEntries(rubricForThis.map(r => [r.key, e.scores?.[r.key] != null ? String(e.scores[r.key]) : ''])))
-        setCriterionFeedback(Object.fromEntries(rubricForThis.map(r => [r.key, e.feedback_by_criterion?.[r.key] || ''])))
-      } else {
-        setScores(Object.fromEntries(rubricForThis.map(r => [r.key, ''])))
-        setCriterionFeedback(Object.fromEntries(rubricForThis.map(r => [r.key, ''])))
-      }
+      show(ev as Evaluation | null, rubricFor(r.assignment.project.project_type, r.assignment.project.title))
     })().catch(e => setLoadError((e as Error).message))
   }, [id, reloadKey])
+
+  /** Puts a saved grade (or none) into the form. */
+  function show(e: Evaluation | null, criteria = rubric) {
+    setEvalRow(e)
+    setFeedback(e?.feedback || '')
+    setScores(Object.fromEntries(criteria.map(c => [c.key, e?.scores?.[c.key] != null ? String(e.scores[c.key]) : ''])))
+    setCriterionFeedback(Object.fromEntries(criteria.map(c => [c.key, e?.feedback_by_criterion?.[c.key] || ''])))
+  }
+
+  async function gradeWithAi() {
+    if (!row) return
+    const old = evalRow
+    const instructions = await askGradingInstructions(old
+      ? { title: 'Grade this submission again?', start: 'Regrade', notes: ['The marks and feedback shown here are replaced. You can undo it right after.'] }
+      : { title: 'Grade this submission with Gemini?' })
+    if (instructions === null) return
+    setAiBusy(true); setErr(null); setSavedAt(null)
+    try {
+      await gradeSubmission({ submissionId: row.id, gradedBy: profile?.id ?? null, instructions })
+      const fresh = await withRetry(() => supabase.from('evaluations').select('*').eq('submission_id', row.id).maybeSingle()) as Evaluation | null
+      show(fresh)
+      toast.success(`Graded: ${fresh?.total ?? 0}/${fresh?.max_total ?? rubricMax}`, old && fresh ? { ms: 20_000, action: { label: 'Undo', run: async () => {
+        // Only while the new grade is untouched: a later change by hand stays.
+        const { data, error } = await supabase.from('evaluations').update(old).eq('id', old.id).eq('updated_at', fresh.updated_at).select()
+        if (error) return toast.error(`Could not put the old grade back: ${error.message}`)
+        if (!data?.length) return toast.error('The grade was changed in the meantime, so the old one was not put back.')
+        show(data[0] as Evaluation)
+        toast.success('The old grade is back.')
+      } } } : {})
+    } catch (e) { setErr((e as Error).message) }
+    finally { setAiBusy(false) }
+  }
 
   const files = row?.files || {}
   const names = useMemo(() => Object.keys(files), [files])
@@ -177,6 +210,13 @@ export default function SubmissionView() {
         <span className="ml-auto text-vs-mute">
           {row.auto_collected ? 'Last saved ' : ''}{new Date(row.submitted_at).toLocaleString()}
         </span>
+        {(prev || next) && (
+          <nav className="flex items-center gap-2" aria-label="Students">
+            {prev ? <Link className="btn-ghost" to={`/admin/submissions/${prev}`}>← Previous</Link> : null}
+            <span className="text-xs text-vs-mute">{at + 1} of {order.length}</span>
+            {next ? <Link className="btn-ghost" to={`/admin/submissions/${next}`}>Next →</Link> : null}
+          </nav>
+        )}
       </div>
 
       {row.assignment.project.project_type === 'quiz' ? (
@@ -255,13 +295,16 @@ export default function SubmissionView() {
           />
         </div>
 
-        <div className="flex items-center gap-3">
-          <button className="btn" onClick={save} disabled={saving}>
+        <div className="flex flex-wrap items-center gap-3">
+          <button className="btn" onClick={save} disabled={saving || aiBusy}>
             {saving ? 'Saving…' : evalRow ? 'Update grade' : 'Save grade'}
           </button>
+          <button className="btn-ghost" onClick={() => void gradeWithAi()} disabled={saving || aiBusy || batchRunning}
+            title={batchRunning ? 'Wait until the running grading is done' : undefined}>{aiBusy ? 'Grading…' : evalRow ? 'Regrade with AI' : 'Grade with AI'}</button>
           {evalRow && (
-            <button className="btn-ghost" onClick={clearGrade} disabled={saving}>Clear grade</button>
+            <button className="btn-ghost" onClick={clearGrade} disabled={saving || aiBusy}>Clear grade</button>
           )}
+          {savedAt && next && <Link className="btn-ghost" to={`/admin/submissions/${next}`}>Next student →</Link>}
           {savedAt && <span className="text-xs text-ok">Saved at {savedAt}</span>}
           {err && <span className="text-xs text-bad">{err}</span>}
         </div>

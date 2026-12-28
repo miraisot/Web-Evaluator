@@ -346,13 +346,14 @@ export default function ProjectEdit() {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center gap-3">
+      <div className="sticky top-0 z-20 -mx-2 px-2 py-2 bg-vs-bg flex flex-wrap items-center gap-3">
         <Link to="/admin/projects" state={BACK} className="text-vs-mute hover:text-vs-text text-sm">← Projects</Link>
         <h2 className="font-semibold">{project.title}</h2>
         <span className={`text-[10px] px-1.5 py-0.5 rounded uppercase tracking-wide ${projectTypePill(project.project_type)}`}>
           {projectTypeLabel(project.project_type)}
         </span>
-        <button className="btn ml-auto" onClick={save} disabled={saving}>{saving ? 'Saving…' : 'Save'}</button>
+        <Link className="btn-ghost ml-auto" to={`/admin/assignments?assign=${project.id}`}>Assign to students</Link>
+        <button className="btn" onClick={save} disabled={saving}>{saving ? 'Saving…' : 'Save'}</button>
       </div>
 
       {project.project_type === 'quiz' ? (

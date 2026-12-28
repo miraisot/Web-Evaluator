@@ -16,7 +16,8 @@ export function notDeleted<T extends { id: string }>(rows: T[]): T[] {
 }
 
 export function deleteWithUndo(o: {
-  id: string
+  /** One row, or all rows removed together. */
+  id: string | string[]
   /** Shown while Undo is possible, e.g. "Assignment removed". */
   text: string
   /** Takes the row off the screen. */
@@ -26,11 +27,12 @@ export function deleteWithUndo(o: {
   /** The real delete. Resolves to an error message, or null. */
   run: () => Promise<string | null>
 }): void {
-  if (pending.has(o.id)) return
-  pending.add(o.id)
+  const ids = Array.isArray(o.id) ? o.id : [o.id]
+  if (ids.some(id => pending.has(id))) return
+  ids.forEach(id => pending.add(id))
   window.addEventListener('beforeunload', warnBeforeLeaving)
   const settle = () => {
-    pending.delete(o.id)
+    ids.forEach(id => pending.delete(id))
     if (!pending.size) window.removeEventListener('beforeunload', warnBeforeLeaving)
   }
   o.hide()

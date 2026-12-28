@@ -3,6 +3,7 @@ import { Session } from '@supabase/supabase-js'
 import { supabase } from './supabase'
 import { forgetExamTokens } from './examSession'
 import { forgetPages } from './pageState'
+import { resetGrading } from './gradingRun'
 import { sleep, withRetry } from './retry'
 import type { Profile } from './types'
 
@@ -61,7 +62,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           if (prev?.user.id === s?.user.id) return prev
           return s
         })
-        if (event !== 'USER_UPDATED' && s?.user.id !== lastUser.current) { lastUser.current = s?.user.id; forgetPages() }
+        if (event !== 'USER_UPDATED' && s?.user.id !== lastUser.current) { lastUser.current = s?.user.id; forgetPages(); resetGrading() }
         if (!s) { setProfile(null); setLoading(false); setTwoFactor({ needsCode: false, on: false }) }
       }
     })

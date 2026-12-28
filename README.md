@@ -44,10 +44,15 @@ npm run dev              # http://localhost:5173
   `script.js`, or any extra file you add) in an embedded Monaco editor, and
   upload asset library files (images, fonts, JSON). Students reference them
   by filename, e.g. `<img src="logo.png">`.
-- **Assignments** — pick a project, paste a list of student emails, set a
-  start and end datetime. Students only see the project in that window.
-- **Submissions** — view every submission as a read-only VS Code pane +
-  live rendered preview.
+- **Assigned tests** — one card per project and day, newest first. **Assign a
+  test** asks what, who (emails, campus + batch, or everyone), when and under
+  which exam rules. A card changes times and rules in place, adds students,
+  shows or hides marks, and removes the test (students' work goes with it, so
+  the page says how much there is and asks for the word DELETE).
+- **Submissions** — grouped by test, newest first. Open one for the code, a
+  live preview and the marks. **Grade** covers everyone without a grade;
+  **Regrade all** grades everyone again and can put the old grades back until
+  the browser tab is closed. Grading goes on while you use other admin pages.
 
 **Student** (`/`):
 

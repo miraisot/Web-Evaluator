@@ -40,6 +40,12 @@ function SolveRoute() {
   return <Solve key={assignmentId} />
 }
 
+// The same for grading: the next student never starts with the last one's marks.
+function SubmissionRoute() {
+  const { id } = useParams()
+  return <SubmissionView key={id} />
+}
+
 function SetupScreen() {
   return (
     <div className="min-h-screen grid place-items-center p-6">
@@ -73,12 +79,12 @@ export default function App() {
         <Route path="/solve/:assignmentId" element={<Protected><SolveRoute /></Protected>} />
         <Route path="/results/:assignmentId" element={<Protected><Results /></Protected>} />
         <Route path="/admin" element={<Protected admin><AdminLayout /></Protected>}>
-          <Route index element={<Navigate to="projects" replace />} />
+          <Route index element={<Navigate to="assignments" replace />} />
           <Route path="projects" element={<Projects />} />
           <Route path="projects/:id" element={<ProjectEdit />} />
           <Route path="assignments" element={<Assignments />} />
           <Route path="submissions" element={<Submissions />} />
-          <Route path="submissions/:id" element={<SubmissionView />} />
+          <Route path="submissions/:id" element={<SubmissionRoute />} />
           <Route path="exam-security" element={<ExamSecurity />} />
           <Route path="system" element={<System />} />
         </Route>
