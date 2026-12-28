@@ -47,3 +47,8 @@ it('does not count the time a popup is open', () => {
   const prompt = () => { const t = performance.now(); while (performance.now() - t < 900); return --left }
   expect(() => run('while (prompt() > 0);', { prompt, alert() {}, confirm() {} })).not.toThrow()
 })
+
+it('covers script.js as the preview inserts it, but not a script from another site', () => {
+  expect(guardLoops('<script data-src="script.js">while (true);</script>')).toContain('while (window.__lg(),true)')
+  expect(guardLoops('<script defer src="https://x.test/a.js">while (true);</script>')).not.toContain('window.__lg(),')
+})
