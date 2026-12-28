@@ -69,7 +69,7 @@ export function guardJs(code: string): string {
 
 export function guardLoops(doc: string): string {
   const instrumented = doc.replace(
-    /(<script(?![^>]*\bsrc=)[^>]*>)([\s\S]*?)(<\/script>)/gi,
+    /(<script(?![^>]*\ssrc\s*=)[^>]*>)([\s\S]*?)(<\/script>)/gi,
     (m, open: string, body: string, close: string) => (body.includes('__exam_console') ? m : open + guardJs(body) + close),
   )
   return /<head[^>]*>/i.test(instrumented)
