@@ -24,7 +24,7 @@ export default function QuizTaker({ title, instructions, quiz, answers, onChange
   const total = quiz.questions.length
 
   function jump(id: string) {
-    refs.current[id]?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    refs.current[id]?.scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' })
   }
 
   return (
@@ -40,7 +40,7 @@ export default function QuizTaker({ title, instructions, quiz, answers, onChange
               key={q.id}
               onClick={() => jump(q.id)}
               className={`h-8 rounded text-xs border ${isAnswered(q, answers)
-                ? 'bg-emerald-900/40 border-emerald-700 text-emerald-200'
+                ? 'bg-ok/15 border-ok/50 text-ok'
                 : 'border-vs-border text-vs-mute hover:text-vs-text'}`}
               title={`Q${i + 1} · ${QUESTION_KIND_LABEL[questionKind(q)]}`}
             >{i + 1}</button>
@@ -48,7 +48,7 @@ export default function QuizTaker({ title, instructions, quiz, answers, onChange
         </div>
         <div className="mt-auto px-3 py-3 border-t border-vs-border text-[11px] text-vs-mute leading-relaxed">
           Answers save automatically. Multiple-choice questions score only when you pick every correct option and nothing else.
-          {hasNegativeMarking(quiz) && <> Questions marked <span className="text-red-300">−</span> lose marks for a wrong answer; leaving them blank costs nothing.</>}
+          {hasNegativeMarking(quiz) && <> Questions marked <span className="text-bad">−</span> lose marks for a wrong answer; leaving them blank costs nothing.</>}
         </div>
       </aside>
 
@@ -58,7 +58,7 @@ export default function QuizTaker({ title, instructions, quiz, answers, onChange
             <h1 className="text-lg font-semibold">{title}</h1>
             <div className="text-xs text-vs-mute">
               {total} question{total === 1 ? '' : 's'} · {quizMaxPoints(quiz)} points
-              {hasNegativeMarking(quiz) && <span className="text-red-300"> · negative marking on some questions</span>}
+              {hasNegativeMarking(quiz) && <span className="text-bad"> · negative marking on some questions</span>}
             </div>
             {instructions.trim() && <Markdown source={instructions} allowLinks={quiz.allowLinks} />}
           </div>
@@ -80,7 +80,7 @@ export default function QuizTaker({ title, instructions, quiz, answers, onChange
                   <span className="ml-auto">
                     {q.points} pt{q.points === 1 ? '' : 's'}
                     {negativeMarks(q) > 0 && (
-                      <span className="text-red-300" title="Marks taken off for a wrong answer. Leaving it blank costs nothing."> · −{negativeMarks(q)} if wrong</span>
+                      <span className="text-bad" title="Marks taken off for a wrong answer. Leaving it blank costs nothing."> · −{negativeMarks(q)} if wrong</span>
                     )}
                   </span>
                 </div>

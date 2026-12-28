@@ -89,7 +89,7 @@ export default function CodeReplay({ assignmentId, studentId, events }: {
           <button
             key={versions[i].id}
             onClick={() => setIdx(i)}
-            className={`flex-1 min-w-[2px] ${i === idx ? 'bg-vs-accent' : versions[i].is_final ? 'bg-emerald-500/70' : 'bg-vs-mute/40 hover:bg-vs-mute/70'}`}
+            className={`flex-1 min-w-[2px] ${i === idx ? 'bg-vs-accent' : versions[i].is_final ? 'bg-ok/70' : 'bg-vs-mute/40 hover:bg-vs-mute/70'}`}
             style={{ height: `${Math.max(4, (n / maxSize) * 100)}%` }}
             aria-label={`Snapshot ${i + 1}`}
           />
@@ -99,13 +99,13 @@ export default function CodeReplay({ assignmentId, studentId, events }: {
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
         <span className="font-medium">Snapshot {idx + 1} / {versions.length}{v!.is_final ? ' · submitted version' : ''}</span>
         <span className="text-vs-mute">{new Date(v!.saved_at).toLocaleTimeString()} (+{mins(at)})</span>
-        <span className={grew >= 300 ? 'text-red-300' : 'text-vs-mute'}>{grew >= 0 ? '+' : ''}{grew} chars since previous</span>
+        <span className={grew >= 300 ? 'text-bad' : 'text-vs-mute'}>{grew >= 0 ? '+' : ''}{grew} chars since previous</span>
         <span className="text-vs-mute">Changed: {Object.keys(v!.changed).join(', ') || '—'}{v!.removed.length ? ` · removed ${v!.removed.join(', ')}` : ''}</span>
         <button className="btn-ghost" disabled={idx === 0} onClick={() => setIdx(i => i - 1)}>◀</button>
         <button className="btn-ghost" disabled={idx === versions.length - 1} onClick={() => setIdx(i => i + 1)}>▶</button>
       </div>
       {between.length > 0 && (
-        <div className="text-xs text-amber-300">
+        <div className="text-xs text-warn">
           Since the previous snapshot: {between.map(e => {
             const d = e.detail || {}
             if (e.kind === 'focus_lost') return `left the window ${Math.round(Number(d.away_ms || 0) / 1000)} s`

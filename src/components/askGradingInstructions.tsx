@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { createRoot } from 'react-dom/client'
+import Dialog from './Dialog'
 
 const PRESETS: { key: string; label: string; text: string }[] = [
   {
@@ -19,7 +20,15 @@ const PRESETS: { key: string; label: string; text: string }[] = [
   },
 ]
 
-function Dialog({ onDone }: { onDone: (v: string | null) => void }) {
+export interface GradingQuestion {
+  /** e.g. "Regrade 42 submissions?" */
+  title?: string
+  /** What the admin should know before starting, one line each. */
+  notes?: string[]
+  start?: string
+}
+
+function Question({ onDone, title = 'How should Gemini grade?', notes = [], start = 'Start grading' }: GradingQuestion & { onDone: (v: string | null) => void }) {
   const [preset, setPreset] = useState('moderate')
   const [text, setText] = useState(PRESETS[1].text)
 
@@ -30,9 +39,10 @@ function Dialog({ onDone }: { onDone: (v: string | null) => void }) {
   }
 
   return (
-    <div className="fixed inset-0 z-[80] bg-black/70 grid place-items-center p-6">
+    <Dialog label={title} onClose={() => onDone(null)} className="z-[80] bg-black/70 grid place-items-center p-6">
       <div className="card w-full max-w-lg space-y-3">
-        <h3 className="font-semibold">How should Gemini grade?</h3>
+        <h3 className="font-semibold">{title}</h3>
+        {notes.length > 0 && <ul className="list-disc pl-5 space-y-1 text-sm">{notes.map(n => <li key={n}>{n}</li>)}</ul>}
         <p className="text-xs text-vs-mute">
           Pick a level or write your own instructions. Gemini follows them while grading, and gives partial marks where they apply.
         </p>
@@ -42,7 +52,7 @@ function Dialog({ onDone }: { onDone: (v: string | null) => void }) {
               key={p.key}
               type="button"
               onClick={() => pick(p.key)}
-              className={`px-2 py-1 rounded border ${preset === p.key ? 'bg-vs-accent text-white border-vs-accent' : 'border-vs-border text-vs-mute hover:text-vs-text'}`}
+              className={`px-2 py-1 rounded border ${preset === p.key ? 'bg-vs-fill text-white border-vs-accent' : 'border-vs-border text-vs-mute hover:text-vs-text'}`}
             >
               {p.label}
             </button>
@@ -58,10 +68,10 @@ function Dialog({ onDone }: { onDone: (v: string | null) => void }) {
         />
         <div className="flex justify-end gap-2">
           <button type="button" className="btn-ghost" onClick={() => onDone(null)}>Cancel</button>
-          <button type="button" className="btn" onClick={() => onDone(text.trim())}>Start grading</button>
+          <button type="button" className="btn" onClick={() => onDone(text.trim())}>{start}</button>
         </div>
       </div>
-    </div>
+    </Dialog>
   )
 }
 
@@ -70,7 +80,7 @@ function Dialog({ onDone }: { onDone: (v: string | null) => void }) {
  * instructions (possibly empty, meaning "use the default moderate standard")
  * or null when they cancel.
  */
-export function askGradingInstructions(): Promise<string | null> {
+export function askGradingInstructions(question: GradingQuestion = {}): Promise<string | null> {
   return new Promise(resolve => {
     const host = document.createElement('div')
     document.body.appendChild(host)
@@ -80,6 +90,6 @@ export function askGradingInstructions(): Promise<string | null> {
       host.remove()
       resolve(v)
     }
-    root.render(<Dialog onDone={finish} />)
+    root.render(<Question {...question} onDone={finish} />)
   })
 }

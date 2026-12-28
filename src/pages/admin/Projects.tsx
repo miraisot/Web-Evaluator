@@ -1,9 +1,18 @@
 import { FormEvent, useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
+import { usePageState } from '../../lib/pageState'
+import { toast } from '../../lib/toast'
 import { supabase } from '../../lib/supabase'
+import { withRetry } from '../../lib/retry'
+import { EmptyState, LoadError, SkeletonList } from '../../components/ListStates'
+import { deleteWithUndo, notDeleted } from '../../lib/undo'
+import { confirmRemoval, countWork } from '../../lib/removeWork'
+import { fetchAll } from '../../lib/fetchAll'
+import { useDebounced } from '../../lib/useDebounced'
+import VirtualList from '../../components/VirtualList'
 import MarkdownEditor from '../../components/MarkdownEditor'
-import type { Project, ProjectType, Category, Course } from '../../lib/types'
-import { CATEGORIES, categoryFor, COURSES, courseFor, projectTypeLabel, projectTypePill } from '../../lib/types'
+import type { Project, ProjectType, Category } from '../../lib/types'
+import { CATEGORIES, categoryFor, projectTypeLabel, projectTypePill } from '../../lib/types'
 import { WEB301_TEMPLATES, WEB301_PRACTICE } from '../../exam-templates/web301'
 import { JU_TEMPLATES } from '../../exam-templates/ju'
 
@@ -34,9 +43,14 @@ function loadDraft(): Draft {
   }
 }
 
+// Only what the list shows: starter files and quizzes make the rows many times bigger.
+type Row = Pick<Project, 'id' | 'title' | 'description' | 'project_type' | 'category' | 'created_at'>
+
 export default function Projects() {
   const nav = useNavigate()
-  const [rows, setRows] = useState<Project[]>([])
+  const [rows, setRows] = usePageState<Row[]>('projects.rows', [])
+  const [loading, setLoading] = useState(rows.length === 0)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const initial = loadDraft()
   const [title, setTitle] = useState(initial.title)
   const [desc, setDesc] = useState(initial.desc)
@@ -45,6 +59,12 @@ export default function Projects() {
   const [category, setCategory] = useState<Category>(initial.category)
   const [busy, setBusy] = useState(false)
   const [bulkBusy, setBulkBusy] = useState(false)
+  const [deleting, setDeleting] = useState(false)
+  // A form that was being filled in is open again when the admin comes back.
+  const [creating, setCreating] = useState(!!(initial.title || initial.desc || initial.templateId))
+  const [query, setQuery] = usePageState('projects.query', '')
+  const [typeFilter, setTypeFilter] = usePageState<'all' | ProjectType>('projects.type', 'all')
+  const [categoryFilter, setCategoryFilter] = usePageState<'all' | Category>('projects.category', 'all')
 
   // Save draft on every change; clear it after a successful create.
   useEffect(() => {
@@ -75,8 +95,13 @@ export default function Projects() {
   }
 
   async function load() {
-    const { data } = await supabase.from('projects').select('*').order('created_at', { ascending: false })
-    setRows((data as Project[]) || [])
+    try {
+      const data = await withRetry(() => supabase.from('projects')
+        .select('id, title, description, project_type, category, created_at').order('created_at', { ascending: false }))
+      setRows(notDeleted((data as Row[]) || []))
+      setLoadError(null)
+    } catch (e) { setLoadError((e as Error).message) } // the rows on screen stay
+    finally { setLoading(false) }
   }
   useEffect(() => { load() }, [])
 
@@ -103,167 +128,101 @@ export default function Projects() {
     // HTML starters come from the DB default.
     const { data: created, error } = await supabase.from('projects').insert(payload).select('id').single()
     setBusy(false)
-    if (error) return alert(error.message)
+    if (error) return toast.error(error.message)
     const wasQuiz = type === 'quiz'
     setTitle(''); setDesc(''); setType('html'); setTemplateId(''); setCategory('Assignments')
     try { sessionStorage.removeItem(DRAFT_KEY) } catch { /* ignore */ }
     // A new quiz is empty: go straight to the question builder.
-    if (wasQuiz && created) { nav(`/admin/projects/${(created as { id: string }).id}`); return }
-    load()
+    const newId = (created as { id: string }).id
+    toast.success('Project created.', { ms: 12_000, action: { label: 'Assign it', run: () => nav(`/admin/assignments?assign=${newId}`) } })
+    setCreating(false)
+    if (wasQuiz) { nav(`/admin/projects/${newId}`); return }
+    void load()
   }
 
-  async function importAllWeb301() {
-    if (!confirm(`Create all ${WEB301_TEMPLATES.length} WEB 301 projects (P0–P9)?`)) return
+  async function importAll(list: { id: string; title: string; description: string; starter_files: Record<string, string> }[], project_type: ProjectType) {
+    if (!confirm(`Create ${list.length} project(s) in "${category}": ${list.map(t => t.title).join(', ')}?`)) return
     setBulkBusy(true)
-    let ok = 0, failed = 0
-    for (const tpl of WEB301_TEMPLATES) {
-      const { error } = await supabase.from('projects').insert({
-        title: tpl.title,
-        description: tpl.description,
-        project_type: 'react',
-        category,
-        starter_files: tpl.starter_files,
-      })
-      if (error) { failed++; console.error(tpl.id, error.message) }
-      else ok++
+    const failed: string[] = []
+    for (const t of list) {
+      const { error } = await supabase.from('projects').insert({ title: t.title, description: t.description, project_type, category, starter_files: t.starter_files })
+      if (error) failed.push(`${t.title}: ${error.message}`)
     }
     setBulkBusy(false)
-    alert(`Imported ${ok} / ${WEB301_TEMPLATES.length}` + (failed ? ` — ${failed} failed (see console)` : ''))
-    load()
-  }
-
-  async function importPractice() {
-    if (!confirm(`Create ${WEB301_PRACTICE.length} practice project(s): ${WEB301_PRACTICE.map(t => t.title).join(', ')}?`)) return
-    setBulkBusy(true)
-    let ok = 0, failed = 0
-    for (const tpl of WEB301_PRACTICE) {
-      const { error } = await supabase.from('projects').insert({
-        title: tpl.title,
-        description: tpl.description,
-        project_type: 'react',
-        category,
-        starter_files: tpl.starter_files,
-      })
-      if (error) { failed++; console.error(tpl.id, error.message) }
-      else ok++
-    }
-    setBulkBusy(false)
-    alert(`Imported ${ok} / ${WEB301_PRACTICE.length}` + (failed ? ` — ${failed} failed (see console)` : ''))
-    load()
-  }
-
-  async function importJu() {
-    if (!confirm(`Create ${JU_TEMPLATES.length} JU practical projects: ${JU_TEMPLATES.map(t => t.title).join(', ')}?`)) return
-    setBulkBusy(true)
-    let ok = 0, failed = 0
-    for (const tpl of JU_TEMPLATES) {
-      const { error } = await supabase.from('projects').insert({
-        title: tpl.title,
-        description: tpl.description,
-        project_type: 'html',
-        category,
-        starter_files: tpl.starter_files,
-      })
-      if (error) { failed++; console.error(tpl.id, error.message) }
-      else ok++
-    }
-    setBulkBusy(false)
-    alert(`Imported ${ok} / ${JU_TEMPLATES.length}` + (failed ? ` — ${failed} failed (see console)` : ''))
-    load()
+    if (failed.length) toast.error(`Created ${list.length - failed.length} of ${list.length}. Not created:\n${failed.join('\n')}`)
+    else { toast.success(`Created ${list.length} project(s).`); setCreating(false) }
+    void load()
   }
 
   async function remove(id: string) {
-    if (!confirm('Delete project and its assets/assignments?')) return
-    const { error } = await supabase.from('projects').delete().eq('id', id)
-    if (error) return alert(error.message)
-    load()
+    const row = rows.find(r => r.id === id)
+    if (!row) return
+    setDeleting(true)
+    let work: Awaited<ReturnType<typeof countWork>>, assigned: number
+    try {
+      const list = await fetchAll<{ id: string }>((from, to) => supabase.from('assignments').select('id').eq('project_id', id).order('id').range(from, to))
+      assigned = list.length
+      work = await countWork(list.map(x => x.id))
+    } catch (e) { toast.error(`Nothing was deleted: could not check whether it is in use (${(e as Error).message}). Try again.`); return }
+    finally { setDeleting(false) }
+    if (!confirmRemoval(`the project "${row.title}", its files${assigned ? ` and its ${assigned} assignment(s)` : ''}`, work)) { toast.info('Nothing was deleted.'); return }
+    deleteWithUndo({
+      id, text: `"${row.title}" deleted`,
+      hide: () => setRows(rs => rs.filter(r => r.id !== id)),
+      restore: () => setRows(rs => (rs.some(r => r.id === id) ? rs : [...rs, row].sort((x, y) => (x.created_at < y.created_at ? 1 : -1)))),
+      run: async () => (await supabase.from('projects').delete().eq('id', id)).error?.message ?? null,
+    })
   }
 
   async function updateCategory(id: string, next: Category) {
-    const prev = rows
-    setRows(rs => rs.map(r => r.id === id ? { ...r, category: next } : r))
+    const before = rows.find(r => r.id === id)?.category as Row['category']
+    const show = (category: Row['category']) => setRows(rs => rs.map(r => r.id === id ? { ...r, category } : r))
+    show(next)
     const { error } = await supabase.from('projects').update({ category: next }).eq('id', id)
-    if (error) { setRows(prev); alert(error.message) }
+    if (error) { show(before); toast.error(error.message) }
   }
 
-  const grouped = useMemo(() => {
-    const byCat = new Map<Category, Map<Course, Project[]>>()
-    for (const p of rows) {
-      const cat = categoryFor(p)
-      const course = courseFor(p.project_type)
-      let inner = byCat.get(cat)
-      if (!inner) { inner = new Map(); byCat.set(cat, inner) }
-      const list = inner.get(course) || []
-      list.push(p)
-      inner.set(course, list)
-    }
-    return CATEGORIES
-      .filter(c => byCat.has(c))
-      .map(cat => {
-        const inner = byCat.get(cat)!
-        const courses = COURSES.filter(c => inner.has(c)).map(course => [course, inner.get(course)!] as const)
-        return [cat, courses] as const
-      })
-  }, [rows])
+  const search = useDebounced(query).trim().toLowerCase()
+  const shown = useMemo(() => rows.filter(p => (typeFilter === 'all' || (p.project_type ?? 'html') === typeFilter)
+    && (categoryFilter === 'all' || categoryFor(p) === categoryFilter)
+    && (!search || `${p.title} ${p.description ?? ''}`.toLowerCase().includes(search))), [rows, typeFilter, categoryFilter, search])
 
   return (
-    <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-      <form onSubmit={create} className="card md:col-span-1 space-y-3 h-fit">
-        <h2 className="font-semibold">New project</h2>
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center gap-3">
+        <h2 className="text-lg font-semibold">Projects</h2>
+        {!creating && <button className="btn ml-auto" onClick={() => setCreating(true)}>+ New project</button>}
+      </div>
+      {creating && (
+      <form onSubmit={create} className="card !border-vs-accent space-y-4">
+        <div className="flex items-start justify-between gap-3">
+          <h2 className="font-semibold">New project</h2>
+          <button type="button" className="btn-ghost" onClick={() => setCreating(false)}>Close</button>
+        </div>
         <div>
-          <label className="label">Import exam template (optional)</label>
-          <select
-            className="input"
-            value={templateId}
-            onChange={e => applyTemplate(e.target.value)}
-          >
-            <option value="">— None (blank project) —</option>
+          <label className="label" htmlFor="tpl">Start from a ready exam paper (optional)</label>
+          <select id="tpl" className="input" value={templateId} onChange={e => applyTemplate(e.target.value)}>
+            <option value="">Blank project</option>
             <optgroup label="WEB 301 Mid-Sem Phase 2">
-              {WEB301_TEMPLATES.map(t => (
-                <option key={t.id} value={t.id}>{t.title}</option>
-              ))}
+              {WEB301_TEMPLATES.map(t => <option key={t.id} value={t.id}>{t.title}</option>)}
             </optgroup>
             <optgroup label="WEB 301 Practice (not graded)">
-              {WEB301_PRACTICE.map(t => (
-                <option key={t.id} value={t.id}>{t.title}</option>
-              ))}
+              {WEB301_PRACTICE.map(t => <option key={t.id} value={t.id}>{t.title}</option>)}
             </optgroup>
             <optgroup label="JU Web Development Practical">
-              {JU_TEMPLATES.map(t => (
-                <option key={t.id} value={t.id}>{t.title}</option>
-              ))}
+              {JU_TEMPLATES.map(t => <option key={t.id} value={t.id}>{t.title}</option>)}
             </optgroup>
           </select>
-          <div className="flex items-center justify-between mt-1">
-            <div className="text-[11px] text-vs-mute">
-              {templateId
-                ? 'Picking a template fills title, problem statement and starter files.'
-                : 'Pick one of the WEB 301 problems to pre-fill the form.'}
+          <details className="mt-2 text-sm">
+            <summary className="cursor-pointer text-vs-accent">Create a whole set at once</summary>
+            <div className="flex flex-wrap gap-2 mt-2">
+              <button type="button" className="btn-ghost text-xs" disabled={bulkBusy} onClick={() => void importAll(WEB301_TEMPLATES, 'react')}>{bulkBusy ? 'Creating…' : `WEB 301 Mid-Sem (${WEB301_TEMPLATES.length})`}</button>
+              <button type="button" className="btn-ghost text-xs" disabled={bulkBusy} onClick={() => void importAll(WEB301_PRACTICE, 'react')}>{`WEB 301 practice (${WEB301_PRACTICE.length})`}</button>
+              <button type="button" className="btn-ghost text-xs" disabled={bulkBusy} onClick={() => void importAll(JU_TEMPLATES, 'html')}>{`JU practical (${JU_TEMPLATES.length})`}</button>
             </div>
-            <button
-              type="button"
-              className="text-[11px] text-vs-accent hover:underline"
-              onClick={importAllWeb301}
-              disabled={bulkBusy}
-            >{bulkBusy ? 'Importing…' : 'Import all 10 →'}</button>
-          </div>
-          <div className="flex justify-end mt-1">
-            <button
-              type="button"
-              className="text-[11px] text-vs-accent hover:underline"
-              onClick={importPractice}
-              disabled={bulkBusy}
-            >{bulkBusy ? 'Importing…' : 'Import practice question →'}</button>
-          </div>
-          <div className="flex justify-end mt-1">
-            <button
-              type="button"
-              className="text-[11px] text-vs-accent hover:underline"
-              onClick={importJu}
-              disabled={bulkBusy}
-            >{bulkBusy ? 'Importing…' : 'Import JU Q1–Q3 →'}</button>
-          </div>
+          </details>
         </div>
+        <div className="grid gap-4 md:grid-cols-2">
         <div>
           <label className="label">Title</label>
           <input className="input" value={title} onChange={e => setTitle(e.target.value)} required />
@@ -274,9 +233,10 @@ export default function Projects() {
             {CATEGORIES.map(c => <option key={c} value={c}>{c}</option>)}
           </select>
         </div>
+        </div>
         <div>
           <label className="label">Project type</label>
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
             <label className={`flex-1 cursor-pointer border rounded px-3 py-2 text-sm ${type === 'html' ? 'border-vs-accent text-vs-text' : 'border-vs-border text-vs-mute'}`}>
               <input type="radio" className="mr-2" name="ptype" checked={type === 'html'} onChange={() => setType('html')} />
               HTML / CSS / JS
@@ -307,56 +267,55 @@ export default function Projects() {
             minHeight={200}
           />
         </div>
-        <button className="btn w-full" disabled={busy}>{busy ? '…' : 'Create project'}</button>
+        <button className="btn" disabled={busy}>{busy ? 'Creating…' : 'Create project'}</button>
       </form>
+      )}
 
-      <div className="md:col-span-2 space-y-6">
-        <h2 className="font-semibold">Projects</h2>
-        {rows.length === 0 && <div className="text-vs-mute text-sm">No projects yet.</div>}
-        {grouped.map(([cat, courses]) => (
-          <div key={cat} className="space-y-3">
-            <div className="flex items-center gap-2 text-sm font-semibold text-vs-text border-b border-vs-border pb-1">
-              <span>{cat}</span>
-              <span className="opacity-60">·</span>
-              <span className="text-vs-mute font-normal">{courses.reduce((n, [, ps]) => n + ps.length, 0)}</span>
-            </div>
-            {courses.map(([course, ps]) => (
-              <div key={course} className="space-y-2 pl-2">
-                <div className="flex items-center gap-2 text-xs uppercase tracking-wide text-vs-mute">
-                  <span>{course}</span>
-                  <span className="opacity-60">·</span>
-                  <span>{ps.length}</span>
-                </div>
-                {ps.map(p => (
-                  <div key={p.id} className="card flex items-start justify-between gap-4">
-                    <div className="min-w-0">
-                      <div className="font-medium flex items-center gap-2">
-                        {p.title}
-                        <span className={`text-[10px] px-1.5 py-0.5 rounded uppercase tracking-wide ${projectTypePill(p.project_type)}`}>
-                          {projectTypeLabel(p.project_type)}
-                        </span>
-                      </div>
-                      <div className="text-xs text-vs-mute line-clamp-2 whitespace-pre-wrap">{p.description || '—'}</div>
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <select
-                        className="input text-xs !py-1 w-28"
-                        value={categoryFor(p)}
-                        onChange={e => updateCategory(p.id, e.target.value as Category)}
-                        title="Category"
-                      >
-                        {CATEGORIES.map(c => <option key={c} value={c}>{c}</option>)}
-                      </select>
-                      <Link to={`/admin/projects/${p.id}`} className="btn-ghost">Edit</Link>
-                      <button className="btn-ghost text-red-400" onClick={() => remove(p.id)}>Delete</button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            ))}
-          </div>
-        ))}
+      <div className="flex flex-wrap items-center gap-2">
+        <input className="input sm:max-w-xs !py-1.5" type="search" aria-label="Search projects" placeholder="Search projects…" value={query} onChange={e => setQuery(e.target.value)} />
+        <select className="input !w-auto !py-1.5" aria-label="Type" value={typeFilter} onChange={e => setTypeFilter(e.target.value as typeof typeFilter)}>
+          <option value="all">All types</option>
+          <option value="html">HTML</option><option value="react">React</option><option value="quiz">Quiz</option>
+        </select>
+        <select className="input !w-auto !py-1.5" aria-label="Filter by category" value={categoryFilter} onChange={e => setCategoryFilter(e.target.value as typeof categoryFilter)}>
+          <option value="all">All categories</option>
+          {CATEGORIES.map(c => <option key={c} value={c}>{c}</option>)}
+        </select>
+        <span className="text-sm text-vs-mute sm:ml-auto">{shown.length} project{shown.length === 1 ? '' : 's'}, newest first</span>
       </div>
+
+      {loadError && <LoadError what="projects" message={loadError} onRetry={() => { setLoading(rows.length === 0); void load() }} />}
+      {loading ? <SkeletonList rows={5} /> : shown.length === 0 && !loadError && (rows.length > 0 ? (
+        <EmptyState title="No projects match">
+          <button className="btn-ghost" onClick={() => { setQuery(''); setTypeFilter('all'); setCategoryFilter('all') }}>Show all projects</button>
+        </EmptyState>
+      ) : (
+        <EmptyState title="No projects yet">
+          <p>Press <b>New project</b> to create one, or start from a ready exam paper.</p>
+        </EmptyState>
+      ))}
+      {shown.length > 0 && (
+        <VirtualList items={shown} keyOf={p => p.id} estimate={96} render={p => (
+          <div className="card !py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <Link to={`/admin/projects/${p.id}`} className="font-medium hover:underline break-words min-w-0">{p.title}</Link>
+                <span className={`px-1.5 py-0.5 rounded text-[11px] ${projectTypePill(p.project_type)}`}>{projectTypeLabel(p.project_type)}</span>
+              </div>
+              <div className="text-xs text-vs-mute line-clamp-1 break-words">{(p.description || 'No description').replace(/[#*`>]+/g, ' ')}</div>
+              <div className="text-xs text-vs-mute">Added {new Date(p.created_at).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}</div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <select className="input text-xs !py-1.5 !w-32" value={categoryFor(p)} onChange={e => void updateCategory(p.id, e.target.value as Category)} aria-label={`Category of ${p.title}`}>
+                {CATEGORIES.map(c => <option key={c} value={c}>{c}</option>)}
+              </select>
+              <Link to={`/admin/assignments?assign=${p.id}`} className="btn">Assign</Link>
+              <Link to={`/admin/projects/${p.id}`} className="btn-ghost">Edit</Link>
+              <button className="btn-ghost text-bad" disabled={deleting} onClick={() => void remove(p.id)}>Delete</button>
+            </div>
+          </div>
+        )} />
+      )}
     </div>
   )
 }

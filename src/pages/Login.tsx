@@ -2,6 +2,7 @@ import { FormEvent, useState } from 'react'
 import { Navigate } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../lib/auth'
+import Field, { focusFirstError, isEmail } from '../components/Field'
 import { CAMPUSES, SECTIONS, SEMESTERS, sectionLabel } from '../lib/types'
 
 type Mode = 'signin' | 'signup' | 'forgot'
@@ -23,6 +24,13 @@ function friendlySignInError(error: { message: string; status?: number }): strin
     return 'Email or password is incorrect. Check for typos, or use "Forgot password?".'
   }
   return m
+}
+
+/** Supabase could not send the email: its limit was reached, or the email service refused it. */
+function emailError(message: string): string {
+  return /sending|smtp|rate|limit/i.test(message)
+    ? 'We could not send the email right now. Wait a few minutes and try again, or ask your teacher for help.'
+    : message
 }
 
 /** Rate-limited or server busy / unreachable: worth retrying automatically. */
@@ -48,6 +56,7 @@ export default function Login() {
   const [section, setSection] = useState('')
 
   const [err, setErr] = useState<string | null>(null)
+  const [fieldErrs, setFieldErrs] = useState<Partial<Record<'fullName' | 'uid' | 'campus' | 'email' | 'password' | 'confirm', string>>>({})
   const [info, setInfo] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [sentTo, setSentTo] = useState<string | null>(null)
@@ -56,7 +65,7 @@ export default function Login() {
   if (!loading && session) return <Navigate to="/" replace />
 
   function switchMode(next: Mode) {
-    setMode(next); setErr(null); setInfo(null); setSentTo(null)
+    setMode(next); setErr(null); setFieldErrs({}); setInfo(null); setSentTo(null)
   }
 
   // ---------- Post-signup / forgot "check your email" screen ----------
@@ -68,12 +77,12 @@ export default function Login() {
           redirectTo: `${window.location.origin}/reset-password`,
         })
         setResending(false)
-        if (error) setErr(error.message)
+        if (error) setErr(emailError(error.message))
         else setInfo('Reset email resent.')
       } else {
         const { error } = await supabase.auth.resend({ type: 'signup', email: sentTo! })
         setResending(false)
-        if (error) setErr(error.message)
+        if (error) setErr(emailError(error.message))
         else setInfo('Verification email resent.')
       }
     }
@@ -93,8 +102,8 @@ export default function Login() {
               {resending ? 'resending…' : 'resend the email'}
             </button>.
           </p>
-          {info && <div className="text-xs text-emerald-300">{info}</div>}
-          {err && <div className="text-xs text-amber-300">{err}</div>}
+          {info && <div className="text-xs text-ok">{info}</div>}
+          {err && <div className="text-xs text-warn">{err}</div>}
           <button type="button" onClick={() => switchMode('signin')} className="btn-ghost w-full">
             Back to sign in
           </button>
@@ -105,7 +114,22 @@ export default function Login() {
 
   async function submit(e: FormEvent) {
     e.preventDefault()
-    setErr(null); setInfo(null); setBusy(true)
+    const form = e.currentTarget as HTMLElement
+    const cleanUid = uid.replace(/\s+/g, '').toUpperCase()
+    const found: typeof fieldErrs = {}
+    if (!email.trim()) found.email = 'Enter your email.'
+    else if (!isEmail(email.trim())) found.email = 'This does not look like an email address. Example: name@college.edu'
+    if (mode !== 'forgot' && !password) found.password = 'Enter your password.'
+    if (mode === 'signup') {
+      if (!fullName.trim()) found.fullName = 'Enter your name.'
+      if (!cleanUid) found.uid = 'Enter your UID. It is on your ID card.'
+      if (!campus) found.campus = 'Choose your campus.'
+      if (password && password.length < 6) found.password = 'Use at least 6 characters.'
+      else if (password !== confirmPassword) found.confirm = 'This is not the same as the password above.'
+    }
+    setFieldErrs(found); setErr(null); setInfo(null)
+    if (Object.keys(found).length) { focusFirstError(form); return }
+    setBusy(true)
 
     if (mode === 'signin') {
       // A whole classroom shares one public IP, and Supabase limits sign-ins
@@ -132,22 +156,10 @@ export default function Login() {
 
     if (mode === 'forgot') {
       const redirectTo = `${window.location.origin}/reset-password`
-      // eslint-disable-next-line no-console
-      console.log('[forgot-password] requesting reset for', email, '→', redirectTo)
-      const { error } = await supabase.auth.resetPasswordForEmail(email, { redirectTo })
+      const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), { redirectTo })
       setBusy(false)
       if (error) {
-        // eslint-disable-next-line no-console
-        console.error('[forgot-password] supabase error:', error)
-        if (/sending|smtp|rate|limit/i.test(error.message)) {
-          setErr(
-            `${error.message}. This is a Supabase email-delivery problem, not a bug in the form. ` +
-            `Check Auth → Email Templates and Auth → URL Configuration in the Supabase dashboard, ` +
-            `and set up custom SMTP if you haven't (built-in email is rate-limited to ~3/hour).`
-          )
-        } else {
-          setErr(error.message)
-        }
+        setErr(emailError(error.message))
       } else {
         setSentTo(email)
       }
@@ -155,19 +167,8 @@ export default function Login() {
     }
 
     // signup
-    if (password !== confirmPassword) {
-      setBusy(false); setErr('Passwords do not match'); return
-    }
-    if (!fullName.trim()) {
-      setBusy(false); setErr('Please enter your name'); return
-    }
-    const cleanUid = uid.replace(/\s+/g, '').toUpperCase()
-    if (!cleanUid) {
-      setBusy(false); setErr('Please enter your UID'); return
-    }
-
     const { data, error } = await supabase.auth.signUp({
-      email, password,
+      email: email.trim(), password,
       options: {
         emailRedirectTo: `${window.location.origin}/`,
         data: {
@@ -180,13 +181,25 @@ export default function Login() {
       },
     })
     setBusy(false)
-    if (error) { setErr(error.message); return }
+    if (error) {
+      if (/already registered|already exists/i.test(error.message)) {
+        setFieldErrs({ email: 'This email already has an account. Sign in, or use "Forgot password?".' }); focusFirstError(form)
+      } else if (/password/i.test(error.message)) {
+        setFieldErrs({ password: error.message }); focusFirstError(form)
+      } else if (/database error saving new user/i.test(error.message)) {
+        // What Supabase answers when an admin has switched new accounts off.
+        setErr('New accounts are closed right now. Ask your teacher.')
+      } else if (/error sending/i.test(error.message)) {
+        setErr(emailError(error.message))
+      } else setErr(friendlySignInError(error))
+      return
+    }
     if (!data.session) setSentTo(email)   // Email confirmation ON
   }
 
   return (
     <div className="min-h-screen grid place-items-center p-6">
-      <form onSubmit={submit} className="card w-full max-w-md space-y-3 relative overflow-hidden">
+      <form onSubmit={submit} noValidate className="card w-full max-w-md space-y-3 relative overflow-hidden">
         <div className="absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-mirai-blue to-mirai-teal" aria-hidden />
         <div className="flex flex-col items-center gap-2 pt-2 pb-1">
           <img src="/mirai-logo.svg" alt="Mirai School of Technology" className="h-8 w-auto" />
@@ -198,44 +211,38 @@ export default function Login() {
 
         {mode === 'signup' && (
           <>
-            <div>
-              <label className="label">Full name</label>
-              <input className="input" value={fullName} onChange={e => setFullName(e.target.value)} required />
-            </div>
-            <div>
-              <label className="label">UID</label>
+            <Field label="Full name" error={fieldErrs.fullName}>
+              <input className="input" autoComplete="name" value={fullName} onChange={e => setFullName(e.target.value)} />
+            </Field>
+            <Field label="UID" error={fieldErrs.uid}>
               <input
                 className="input font-mono uppercase placeholder:normal-case placeholder:font-sans"
                 value={uid}
                 onChange={e => setUid(e.target.value)}
                 placeholder="Your university ID"
                 autoComplete="off"
-                required
               />
-            </div>
+            </Field>
             <div className="grid grid-cols-2 gap-2">
-              <div>
-                <label className="label">Campus</label>
-                <select className="input" value={campus} onChange={e => setCampus(e.target.value)} required>
+              <Field label="Campus" error={fieldErrs.campus}>
+                <select className="input" value={campus} onChange={e => setCampus(e.target.value)}>
                   <option value="">— choose —</option>
                   {CAMPUSES.map(c => <option key={c} value={c}>{c}</option>)}
                 </select>
-              </div>
-              <div>
-                <label className="label">Section</label>
+              </Field>
+              <Field label="Section">
                 <select className="input" value={section} onChange={e => setSection(e.target.value)}>
                   <option value="">— choose —</option>
                   {SECTIONS.map(s => <option key={s} value={s}>{sectionLabel(s)}</option>)}
                 </select>
-              </div>
+              </Field>
             </div>
-            <div>
-              <label className="label">Semester</label>
+            <Field label="Semester">
               <select className="input" value={semester} onChange={e => setSemester(e.target.value)}>
                 <option value="">— choose —</option>
                 {SEMESTERS.map(s => <option key={s} value={s}>{s === 'Dummy' ? 'Dummy' : `Semester ${s}`}</option>)}
               </select>
-            </div>
+            </Field>
             <button
               type="button"
               className="text-[11px] text-vs-accent hover:underline"
@@ -244,33 +251,26 @@ export default function Login() {
           </>
         )}
 
-        <div>
-          <label className="label">Email</label>
-          <input className="input" type="email" value={email} onChange={e => setEmail(e.target.value)} required autoComplete="email" />
-        </div>
+        <Field label="Email" error={fieldErrs.email}>
+          <input className="input" type="email" value={email} onChange={e => setEmail(e.target.value)} autoComplete="email" />
+        </Field>
 
         {mode !== 'forgot' && (
-          <div>
-            <label className="label">Password</label>
+          <Field label="Password" error={fieldErrs.password}>
             <input className="input" type="password" value={password} onChange={e => setPassword(e.target.value)}
-              required minLength={6}
               autoComplete={mode === 'signin' ? 'current-password' : 'new-password'} />
-          </div>
+          </Field>
         )}
 
         {mode === 'signup' && (
-          <div>
-            <label className="label">Confirm password</label>
+          <Field label="Confirm password" error={fieldErrs.confirm ?? (confirmPassword && password !== confirmPassword ? "Passwords don't match yet." : undefined)}>
             <input className="input" type="password" value={confirmPassword} onChange={e => setConfirmPassword(e.target.value)}
-              required minLength={6} autoComplete="new-password" />
-            {password && confirmPassword && password !== confirmPassword && (
-              <div className="text-[11px] text-red-400 mt-1">Passwords don't match</div>
-            )}
-          </div>
+              autoComplete="new-password" />
+          </Field>
         )}
 
-        {err && <div className="text-red-400 text-sm">{err}</div>}
-        {info && <div className="text-emerald-300 text-sm">{info}</div>}
+        {err && <div className="text-bad text-sm" role="alert">{err}</div>}
+        {info && <div className="text-ok text-sm">{info}</div>}
 
         <button className="btn w-full" disabled={busy}>
           {busy ? '…' :

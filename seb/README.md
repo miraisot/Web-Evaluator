@@ -31,7 +31,7 @@ Two files with the same settings:
 ## Exam lock: only this .seb file can open the exam
 
 An assignment can be set to **require Safe Exam Browser** (Admin →
-Assignments → *Safe Exam Browser*). Then:
+Assigned tests → *Safe Exam Browser*). Then:
 
 - Opening it from Chrome, Edge, etc. shows "Safe Exam Browser required" and
   the database refuses to show the problem or accept drafts/submissions.

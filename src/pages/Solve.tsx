@@ -1,5 +1,9 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useParams, useNavigate } from 'react-router-dom'
+import { toast } from '../lib/toast'
+import Dialog from '../components/Dialog'
+import ErrorBoundary from '../components/ErrorBoundary'
+import { forgetPages } from '../lib/pageState'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../lib/auth'
 import CodeEditor from '../components/CodeEditor'
@@ -18,6 +22,7 @@ import { exitExam, inSafeExamBrowser, showExamDone } from '../lib/seb'
 import { attendanceCheckin, examHeartbeat, myAttendance, openExamSession, reentryStatus, requestAdmission } from '../lib/examGate'
 import { GATE_MESSAGES, selectExamTokenFor, type GateFailure } from '../lib/examSession'
 import { randomBetween, repeatEvery } from '../lib/timers'
+import { sleep, withRetry } from '../lib/retry'
 import { isAuthError, refreshLogin, signOutLocal } from '../lib/authRecovery'
 import { startExamTracker, type ExamTracker } from '../lib/examTracker'
 import ExamStartCheck, { type ProctoringSettings } from '../components/ExamStartCheck'
@@ -65,7 +70,15 @@ function defaultActiveFor(type: ProjectType, files: FileMap): string {
   return candidates.find(n => n in files) ?? Object.keys(files).sort()[0] ?? candidates[0]
 }
 
-function draftKey(id: string) { return `web-eval:draft:${id}` }
+// Below this width the side panels open over the editor instead of beside it
+// (same as the max-md classes below), so they start closed.
+const narrowScreen = () => window.innerWidth < 768
+
+// Work kept on this computer. The key includes the student: lab computers are
+// shared, and the next student on a public assignment must not get this one's.
+function draftKey(id: string, studentId: string) { return `web-eval:draft:${id}:${studentId}` }
+// Key used before it included the student.
+function oldDraftKey(id: string) { return `web-eval:draft:${id}` }
 
 // Slim strip at the window edge that brings a hidden panel back.
 function PanelRail({ label, icon, title, side, onOpen }: {
@@ -167,10 +180,11 @@ export default function Solve() {
   })()
   const [sidebarW, setSidebarW] = useState<number>(initialLayout.sidebarW ?? 320)
   const [previewW, setPreviewW] = useState<number>(initialLayout.previewW ?? 560)
-  const [sidebarOpen, setSidebarOpen] = useState<boolean>(initialLayout.sidebarOpen ?? true)
-  const [previewOpen, setPreviewOpen] = useState<boolean>(initialLayout.previewOpen ?? true)
+  const [sidebarOpen, setSidebarOpen] = useState<boolean>(!narrowScreen() && (initialLayout.sidebarOpen ?? true))
+  const [previewOpen, setPreviewOpen] = useState<boolean>(!narrowScreen() && (initialLayout.previewOpen ?? true))
   const [previewFull, setPreviewFull] = useState<boolean>(false)
   useEffect(() => {
+    if (narrowScreen()) return // keep the layout chosen on a wide screen
     try { localStorage.setItem(LAYOUT_KEY, JSON.stringify({ sidebarW, previewW, sidebarOpen, previewOpen })) } catch {}
   }, [sidebarW, previewW, sidebarOpen, previewOpen])
 
@@ -202,13 +216,20 @@ export default function Solve() {
   // Fetch assignment + project + assets
   useEffect(() => {
     (async () => {
-      if (!assignmentId) return
-      const { data, error } = await supabase
-        .from('assignments')
-        .select('*, project:projects(*)')
-        .eq('id', assignmentId)
-        .maybeSingle()
-      if (error) { setErr(error.message); setLoading(false); return }
+      if (!assignmentId || !profile) return
+      const [data, existing] = await Promise.all([
+        withRetry(() => supabase
+          .from('assignments')
+          .select('*, project:projects(*)')
+          .eq('id', assignmentId)
+          .maybeSingle()),
+        withRetry(() => supabase
+          .from('submissions')
+          .select('submitted_at')
+          .eq('assignment_id', assignmentId)
+          .eq('student_id', profile!.id)
+          .maybeSingle()),
+      ])
       if (!data) { setErr('Assignment not found or not visible'); setLoading(false); return }
       // The database hides the project until starts_at, and — for exams that
       // require Safe Exam Browser — until an exam session is open.
@@ -221,11 +242,6 @@ export default function Solve() {
       }
 
       // Block if the student has already submitted this assignment.
-      const { data: existing } = await supabase
-        .from('submissions')
-        .select('submitted_at')
-        .eq('assignment_id', row.id)
-        .maybeSingle()
       if (existing) {
         setAssignment(row)
         if (attendanceModeOf(row) === 'during') {
@@ -280,16 +296,28 @@ export default function Solve() {
       }
       if (!row.project) { setErr('Assignment not found or not visible'); setLoading(false); return }
       setAssignment(row)
+      // Together, now that the exam is unlocked. If the saved work can't be
+      // read this throws. Never go on without it: the page would open empty
+      // and the next autosave would replace the saved work.
+      const [ps, a, d] = await Promise.all([
+        withRetry(() => supabase.rpc('exam_proctoring_settings', { p_assignment: row.id }))
+          .catch(e => { if (e.code === 'PGRST202') return null; throw e }), // before migration_proctoring.sql
+        withRetry(() => supabase
+          .from('project_assets')
+          .select('*')
+          .eq('project_id', row.project_id)),
+        withRetry(() => supabase
+          .from('submission_drafts')
+          .select('files, folders, updated_at')
+          .eq('assignment_id', assignmentId)
+          .eq('student_id', profile!.id)
+          .maybeSingle()),
+      ])
       {
-        const { data: ps } = await supabase.rpc('exam_proctoring_settings', { p_assignment: row.id })
         const v = ps as { enabled?: boolean; snapshot_interval_s?: number } | null
         setProctoring({ enabled: Boolean(v?.enabled), snapshotIntervalS: v?.snapshot_interval_s ?? 60 })
       }
 
-      const { data: a } = await supabase
-        .from('project_assets')
-        .select('*')
-        .eq('project_id', row.project_id)
       setAssets((a as ProjectAsset[]) || [])
 
       // Resolve starting content: prefer whichever draft is newer — the
@@ -308,13 +336,7 @@ export default function Solve() {
         ? projectStarter
         : defaultFilesFor(type)
       let serverDraft: { files: FileMap; folders: string[]; updated_at: string } | null = null
-      if (profile) {
-        const { data: d } = await supabase
-          .from('submission_drafts')
-          .select('files, folders, updated_at')
-          .eq('assignment_id', assignmentId)
-          .eq('student_id', profile.id)
-          .maybeSingle()
+      {
         if (d) {
           serverDraft = {
             files: (d as { files: FileMap }).files || {},
@@ -326,7 +348,10 @@ export default function Solve() {
 
       let localDraft: { files: FileMap; folders: string[]; at?: string } | null = null
       try {
-        const raw = localStorage.getItem(draftKey(assignmentId))
+        // The old key doesn't say whose work it is; for an assignment sent to
+        // one student it can only be theirs.
+        const raw = localStorage.getItem(draftKey(assignmentId, profile!.id))
+          ?? (row.is_public ? null : localStorage.getItem(oldDraftKey(assignmentId)))
         if (raw) {
           const parsed = JSON.parse(raw)
           if (parsed && parsed.files) localDraft = { files: parsed.files, folders: parsed.folders || [], at: parsed.at }
@@ -371,7 +396,10 @@ export default function Solve() {
         skipNextChangeRef.current = true
       }
       setLoading(false)
-    })()
+    })().catch(e => {
+      setErr(`This exam could not be loaded (${(e as Error).message}). Your saved work is safe.`)
+      setLoading(false)
+    })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [assignmentId, profile?.id])
 
@@ -382,17 +410,18 @@ export default function Solve() {
     // Only once the exam really loaded: on an error / gate screen `files` is
     // the empty default, and saving it would make an empty local draft that
     // looks newer than the student's real work on the server.
-    if (!assignmentId || loading || !assignment || gateError || err || alreadySubmittedAt) return
+    if (!assignmentId || !profile || loading || !assignment || gateError || err || alreadySubmittedAt) return
     try {
       localStorage.setItem(
-        draftKey(assignmentId),
+        draftKey(assignmentId, profile.id),
         JSON.stringify({ files, folders, at: new Date().toISOString() }),
       )
+      if (!assignment.is_public) localStorage.removeItem(oldDraftKey(assignmentId))
     } catch {}
     if (skipNextChangeRef.current) { skipNextChangeRef.current = false; return }
     dirtyRef.current = true
     setSaveStatus(s => (s === 'offline' || s === 'refused' || s === 'saving' ? s : 'pending'))
-  }, [files, folders, assignmentId, loading, assignment, gateError, err, alreadySubmittedAt])
+  }, [files, folders, assignmentId, profile, loading, assignment, gateError, err, alreadySubmittedAt])
 
   // Server-side autosave: every 30 s if dirty and not already in flight, upsert
   // the current snapshot (every 5 s in the last 2 minutes before ends_at).
@@ -595,9 +624,10 @@ export default function Solve() {
     return () => { tracker.stop(); trackerRef.current = null }
   }, [trackingOn, assignment, isExam])
 
-  // Esc closes the problem/expected/reference modal or exits preview fullscreen
+  // Zoom keys for the expected output, and Esc for the full-screen preview.
+  // (Dialog closes the windows on Esc.)
   useEffect(() => {
-    if (!problemOpen && !previewFull && !expectedOpen && !referenceOpen) return
+    if (!previewFull && !expectedOpen) return
     const onKey = (e: KeyboardEvent) => {
       if (expectedOpen && !e.ctrlKey && !e.metaKey && !e.altKey) {
         if (e.key === '+' || e.key === '=') { e.preventDefault(); zoomExpected(1); return }
@@ -605,14 +635,11 @@ export default function Solve() {
         if (e.key === '0') { e.preventDefault(); zoomExpected(0); return }
       }
       if (e.key !== 'Escape') return
-      if (expectedOpen) setExpectedOpen(false)
-      else if (referenceOpen) setReferenceOpen(false)
-      else if (problemOpen) setProblemOpen(false)
-      else if (previewFull) setPreviewFull(false)
+      if (!expectedOpen) setPreviewFull(false)
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [problemOpen, previewFull, expectedOpen, referenceOpen])
+  }, [previewFull, expectedOpen])
 
   // Live countdown to ends_at — also fires auto-submit when it hits 0.
   useEffect(() => {
@@ -664,27 +691,40 @@ export default function Solve() {
     })
   }
 
+  // Sends the submission once, however often it is called: the database keeps
+  // one per student and assignment. "Already there" (23505) means an earlier
+  // try did arrive and only its answer got lost, so that is a success.
+  async function sendSubmission(answers: FileMap) {
+    const { data, error } = await supabase
+      .from('submissions')
+      .insert({ assignment_id: assignment!.id, student_id: profile!.id, files: answers })
+      .select('id')
+      .single()
+    if (error?.code !== '23505') return { id: (data as { id?: string } | null)?.id, error }
+    const { data: first } = await supabase.from('submissions').select('id')
+      .eq('assignment_id', assignment!.id).eq('student_id', profile!.id).maybeSingle()
+    return { id: (first as { id?: string } | null)?.id, error: null }
+  }
+
   async function autoSubmit() {
     if (!assignment || !profile) return
-    // eslint-disable-next-line no-console
-    console.log('[auto-submit] firing at', new Date().toISOString(), {
-      assignment_id: assignment.id,
-      student_id: profile.id,
-      ends_at: assignment.ends_at,
-      file_count: Object.keys(filesRef.current).length,
-    })
     const answers = filesRef.current
     // Send pending events first (the server refuses them after submitting);
     // the camera is only turned off once the submission is in.
     try { proctorRef.current?.endAlerts(); await trackerRef.current?.flushNow() } catch { /* never block the auto-submit */ }
-    const { data: inserted, error } = await supabase
-      .from('submissions')
-      .insert({ assignment_id: assignment.id, student_id: profile.id, files: answers })
-      .select('id')
-      .single()
+    // The whole class submits in the same second, so try again on a busy server
+    // for as long as the database still accepts it (30 s after the deadline).
+    const lastTry = new Date(assignment.ends_at).getTime() + 26_000
+    let sent = await sendSubmission(answers)
+    while (sent.error && sent.error.code !== '42501' && Date.now() < lastTry) {
+      if (isAuthError(sent.error) && (await refreshLogin()) === 'expired') break
+      await sleep(randomBetween(1500, 4000))
+      sent = await sendSubmission(answers)
+    }
+    const { id: submissionId, error } = sent
     if (error) {
       // eslint-disable-next-line no-console
-      console.error('[auto-submit] failed:', error)
+      console.error('[auto-submit] failed:', error.code, error.message)
       setAutoSubmitted('fail')
       setAutoSubmitError(`${error.code ? `[${error.code}] ` : ''}${error.message}${error.hint ? ` — ${error.hint}` : ''}`)
       try {
@@ -694,12 +734,11 @@ export default function Solve() {
         )
       } catch {}
     } else {
-      // eslint-disable-next-line no-console
-      console.log('[auto-submit] success')
       setAutoSubmitted('ok')
+      forgetPages()
       proctorRef.current?.stop()
-      aiGradeQuizInBackground((inserted as { id?: string } | null)?.id, answers)
-      try { localStorage.removeItem(draftKey(assignment.id)) } catch {}
+      aiGradeQuizInBackground(submissionId, answers)
+      try { localStorage.removeItem(draftKey(assignment.id, profile.id)) } catch {}
       await supabase.from('submission_drafts').delete()
         .eq('assignment_id', assignment.id).eq('student_id', profile.id)
     }
@@ -741,7 +780,7 @@ export default function Solve() {
     const ed = editorRef.current
     if (!ed) return
     const action = ed.getAction('editor.action.formatDocument')
-    if (!action) return alert('This file type has no formatter.')
+    if (!action) return toast.error('This file type has no formatter.')
     void action.run()
   }
 
@@ -791,6 +830,20 @@ export default function Solve() {
   // Drag a vertical splitter: pass the setter + which side the value lives on.
   // "left"  = width of the left panel (handle at its right edge)
   // "right" = width of the right panel (handle at its left edge)
+  /** The same handle for the keyboard: Tab to it, then the arrow keys. */
+  function resizeKeys(side: 'left' | 'right', label: string, now: number, set: (v: number) => void, min: number, max: number) {
+    return {
+      role: 'separator', tabIndex: 0, 'aria-label': label, 'aria-orientation': 'vertical' as const,
+      'aria-valuenow': Math.round(now), 'aria-valuemin': min, 'aria-valuemax': max,
+      onKeyDown: (e: React.KeyboardEvent) => {
+        if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
+        e.preventDefault()
+        const wider = (e.key === 'ArrowRight') === (side === 'left')
+        set(Math.min(max, Math.max(min, now + (wider ? 30 : -30))))
+      },
+    }
+  }
+
   function startDrag(
     e: React.PointerEvent,
     side: 'left' | 'right',
@@ -847,9 +900,9 @@ export default function Solve() {
     if (!name) return
     const clean = cleanPath(name)
     if (!clean) return
-    if (files[clean] != null) return alert('That file already exists')
-    if (isFolderPath(clean)) return alert('A folder with that name already exists')
-    if (isInsideFile(clean)) return alert("That path goes inside a file. Files can only go in folders.")
+    if (files[clean] != null) return toast.error('That file already exists')
+    if (isFolderPath(clean)) return toast.error('A folder with that name already exists')
+    if (isInsideFile(clean)) return toast.error("That path goes inside a file. Files can only go in folders.")
     setFiles(f => ({ ...f, [clean]: '' }))
     openFile(clean)
   }
@@ -861,15 +914,16 @@ export default function Solve() {
     if (!raw) return
     const clean = cleanPath(parentDir ? `${parentDir}/${raw}` : raw)
     if (!clean) return
-    if (files[clean] != null) return alert('A file with that name already exists')
-    if (isFolderPath(clean)) return alert('That folder already exists')
-    if (isInsideFile(clean)) return alert("That path goes inside a file. Folders can only go in folders.")
+    if (files[clean] != null) return toast.error('A file with that name already exists')
+    if (isFolderPath(clean)) return toast.error('That folder already exists')
+    if (isInsideFile(clean)) return toast.error("That path goes inside a file. Folders can only go in folders.")
     setFolders(fs => [...fs, clean])
   }
   function removeFile(name: string) {
     const type: ProjectType = assignment?.project.project_type || 'html'
-    if (protectedFilesFor(type).includes(name)) return alert('Cannot delete default files')
+    if (protectedFilesFor(type).includes(name)) return toast.error('Cannot delete default files')
     if (!confirm(`Delete ${name}?`)) return
+    const content = files[name]
     const rest = { ...files }
     delete rest[name]
     setFiles(rest)
@@ -878,20 +932,26 @@ export default function Solve() {
     if (dir) setFolders(fs => (fs.includes(dir) ? fs : [...fs, dir]))
     closeTabs([name])
     dropCachedModel(name)
+    toast.info(`Deleted ${name}`, { action: { label: 'Undo', run: () => {
+      // A new file made under this name meanwhile is kept.
+      setFiles(f => (name in f ? f : { ...f, [name]: content }))
+      setOpenTabs(t => (t.includes(name) ? t : [...t, name]))
+      setActive(name)
+    } } })
   }
   // Rename or move a file (the new name may include folders). The content
   // moves inside one state update read from the latest state, so an edit made
   // just before renaming can't be lost.
   function renameFile(name: string) {
     const type: ProjectType = assignment?.project.project_type || 'html'
-    if (protectedFilesFor(type).includes(name)) return alert('This file is required and cannot be renamed.')
+    if (protectedFilesFor(type).includes(name)) return toast.error('This file is required and cannot be renamed.')
     const typed = prompt(`Rename ${name} to (you can include folders, e.g. components/Button.jsx):`, name)?.trim()
     if (!typed) return
     const clean = cleanPath(typed)
     if (!clean || clean === name) return
-    if (files[clean] != null) return alert('A file with that name already exists')
-    if (isFolderPath(clean)) return alert('A folder with that name already exists')
-    if (isInsideFile(clean)) return alert('That path goes inside a file. Files can only go in folders.')
+    if (files[clean] != null) return toast.error('A file with that name already exists')
+    if (isFolderPath(clean)) return toast.error('A folder with that name already exists')
+    if (isInsideFile(clean)) return toast.error('That path goes inside a file. Files can only go in folders.')
     setFiles(f => {
       if (!(name in f) || clean in f) return f
       const next: FileMap = {}
@@ -910,6 +970,8 @@ export default function Solve() {
     const inside = fileNames.filter(n => n.startsWith(dir + '/'))
     if (inside.length && !confirm(`Delete folder "${dir}" and its ${inside.length} file(s)?`)) return
     if (!inside.length && !confirm(`Delete empty folder "${dir}"?`)) return
+    const gone = Object.fromEntries(inside.map(name => [name, files[name]]))
+    const goneFolders = folders.filter(x => x === dir || x.startsWith(dir + '/'))
     const rest = { ...files }
     for (const name of inside) delete rest[name]
     setFiles(rest)
@@ -921,6 +983,10 @@ export default function Solve() {
     })
     closeTabs(inside)
     inside.forEach(dropCachedModel)
+    toast.info(`Deleted folder ${dir}`, { action: { label: 'Undo', run: () => {
+      setFiles(f => ({ ...gone, ...f }))
+      setFolders(fs => [...new Set([...fs, ...goneFolders])])
+    } } })
   }
 
   async function submit() {
@@ -928,8 +994,8 @@ export default function Solve() {
     const end = new Date(assignment.ends_at).getTime()
     const start = new Date(assignment.starts_at).getTime()
     const now = Date.now()
-    if (now < start) return alert('Not open yet')
-    if (now > end) return alert('Submission window closed')
+    if (now < start) return toast.error('Not open yet')
+    if (now > end) return toast.error('Submission window closed')
     if (assignment.project.project_type === 'quiz') {
       const qs = normalizeQuiz(assignment.project.quiz).questions
       const left = qs.filter(q => !isAnswered(q, files)).length
@@ -940,11 +1006,7 @@ export default function Solve() {
     } else if (!confirm('Submit this version for evaluation?')) return
     setSubmitting(true)
     try { proctorRef.current?.endAlerts(); await trackerRef.current?.flushNow() } catch { /* never block submitting */ }
-    const { data: inserted, error } = await supabase
-      .from('submissions')
-      .insert({ assignment_id: assignment.id, student_id: profile.id, files })
-      .select('id')
-      .single()
+    const { id: submissionId, error } = await sendSubmission(files)
     setSubmitting(false)
     // Proctoring keeps running; the student can retry. Their work stays on
     // this computer (the local draft is only removed after a successful submit).
@@ -952,31 +1014,33 @@ export default function Solve() {
       // Expired login: renew it, and if that works ask for one more press of Submit.
       if ((await refreshLogin()) === 'expired') {
         setSaveStatus('signedout')
-        return alert('Your login expired. Your work is safe on this computer.\n\nPress "Sign in again" at the top, sign in, open this exam again and press Submit.')
+        return toast.error('Your login expired. Your work is safe on this computer.\n\nPress "Sign in again" at the top, sign in, open this exam again and press Submit.')
       }
-      return alert('Your connection was renewed. Your work is safe. Press Submit once more.')
+      return toast.info('Your connection was renewed. Your work is safe. Press Submit once more.')
     }
     if (error) {
       if (error.code === '42501') setSaveStatus('refused') // shows the Reload banner
-      return alert(error.code === '42501'
+      return toast.error(error.code === '42501'
         ? 'The server did not accept the submission. Your work is safe on this computer.\n\nPress Reload at the top, then press Submit again. If it asks for the invigilator, raise your hand.'
         : `${error.message}\n\nYour work is safe on this computer. Try Submit again.`)
     }
     didSubmitRef.current = true
+    forgetPages() // the list must not offer this exam again
     proctorRef.current?.stop()
-    aiGradeQuizInBackground((inserted as { id?: string } | null)?.id, files)
-    localStorage.removeItem(draftKey(assignment.id))
+    aiGradeQuizInBackground(submissionId, files)
+    try { localStorage.removeItem(draftKey(assignment.id, profile.id)) } catch { /* storage off */ }
     await supabase.from('submission_drafts').delete()
       .eq('assignment_id', assignment.id).eq('student_id', profile.id)
     const attNote = duringExam ? `\n\n${attendanceSentence(myAtt ?? 'unmarked')}` : ''
     if (inSafeExamBrowser()) {
       // Stay signed in: the "Exam finished" screen has a back button to the
       // list, so a second test can be started without signing in again.
+      // A popup, not a toast: the next line loads a new page, which would remove it.
       alert(`Submitted!${attNote}`)
       showExamDone()
       return
     }
-    alert(`Submitted!${attNote}`)
+    toast.success(`Submitted!${attNote}`, { ms: attNote ? 60_000 : 8000 })
     nav('/')
   }
 
@@ -1008,7 +1072,19 @@ export default function Solve() {
       </div>
     )
   }
-  if (err) return <div className="p-6 text-red-400">{err}</div>
+  if (err) {
+    return (
+      <div className="min-h-screen grid place-items-center p-6">
+        <div className="card max-w-lg text-center space-y-4" role="alert">
+          <p className="text-sm">{err}</p>
+          <div className="flex justify-center gap-2">
+            <button className="btn" onClick={() => window.location.reload()}>Try again</button>
+            <Link to="/" className="btn-ghost inline-block">Back to home</Link>
+          </div>
+        </div>
+      </div>
+    )
+  }
   if (!assignment) return null
 
   if (alreadySubmittedAt) {
@@ -1068,7 +1144,7 @@ export default function Solve() {
         />
       )}
       {awayNotice !== null && trackingOn && (
-        <div className="fixed inset-0 z-[65] bg-black/70 grid place-items-center p-6">
+        <Dialog label="You left the exam window" className="z-[65] bg-black/70 grid place-items-center p-6">
           <div className="card max-w-md text-center space-y-3">
             <h1 className="text-lg font-semibold">You left the exam window</h1>
             <p className="text-sm text-vs-mute">
@@ -1076,18 +1152,18 @@ export default function Solve() {
             </p>
             <button className="btn" onClick={() => setAwayNotice(null)}>Back to the exam</button>
           </div>
-        </div>
+        </Dialog>
       )}
       {blockedNotice && (
-        <div className="fixed top-12 left-1/2 -translate-x-1/2 z-[60] rounded border border-amber-500/50 bg-amber-950/90 px-3 py-2 text-sm text-amber-100 shadow-lg" role="alert">
+        <div className="fixed top-12 left-1/2 -translate-x-1/2 z-[60] rounded border border-warn/50 bg-vs-panel px-3 py-2 text-sm text-warn shadow-lg" role="alert">
           {blockedNotice}
         </div>
       )}
       {/* Top bar */}
-      <header className="brand-header h-10 shrink-0 px-3 flex items-center justify-between text-sm">
-        <div className="flex items-center gap-3 min-w-0">
+      <header className="brand-header min-h-10 shrink-0 px-3 py-1 lg:py-0 flex flex-wrap lg:flex-nowrap items-center justify-between gap-x-4 gap-y-1 text-sm">
+        <div className="flex items-center gap-3 min-w-0 max-w-full">
           <img src="/mirai-icon.svg" alt="Mirai" className="h-6 w-6 rounded" />
-          <Link to="/" className="text-vs-mute hover:text-vs-text">← Back</Link>
+          <Link to="/" className="shrink-0 whitespace-nowrap text-vs-mute hover:text-vs-text">← Back</Link>
           <span className="font-medium truncate max-w-md">{assignment.project.title}</span>
           {duringExam && (
             <span className="text-xs text-vs-mute truncate" title="Show this to the invigilator for attendance">
@@ -1095,7 +1171,7 @@ export default function Solve() {
             </span>
           )}
         </div>
-        <div className="flex items-center gap-4">
+        <div className="flex flex-wrap lg:flex-nowrap items-center gap-x-4 gap-y-1">
           {duringExam && <AttendanceBadge status={myAtt ?? 'unmarked'} />}
           {assignment.project.expected_output_url && (
             <button
@@ -1111,9 +1187,9 @@ export default function Solve() {
             onClick={() => saveNowRef.current?.()}
             className={`text-xs bg-transparent border-0 p-0 cursor-pointer ${
               saveStatus === 'offline' || saveStatus === 'refused' || saveStatus === 'signedout'
-                ? 'text-amber-300'
+                ? 'text-warn'
                 : saveStatus === 'saved'
-                ? 'text-emerald-300'
+                ? 'text-ok'
                 : 'text-vs-mute'
             }`}
             title={
@@ -1145,7 +1221,7 @@ export default function Solve() {
               ● Activity recorded
             </span>
           )}
-          <span className={`text-vs-mute ${remaining === 'Time up' ? 'text-red-400' : ''}`}>
+          <span className={`text-vs-mute ${remaining === 'Time up' ? 'text-bad' : ''}`}>
             Time left: <span className="text-vs-text">{remaining}</span>
           </span>
           <button className="btn" onClick={submit} disabled={submitting || remaining === 'Time up'}>
@@ -1155,7 +1231,7 @@ export default function Solve() {
       </header>
 
       {duringExam && myAtt === 'absent' && (
-        <div className="shrink-0 px-4 py-2 text-sm bg-red-900/30 border-b border-red-700/60 text-red-200">
+        <div className="shrink-0 px-4 py-2 text-sm bg-bad/10 border-b border-bad/50 text-bad">
           🔴 {attendanceSentence('absent')} Your work is still being saved.
         </div>
       )}
@@ -1170,7 +1246,7 @@ export default function Solve() {
 
       {/* Last-minute warning */}
       {warnLast60 && !autoSubmitted && remaining !== 'Time up' && (
-        <div className="shrink-0 px-4 py-2 text-sm bg-amber-900/30 border-b border-amber-700 text-amber-200 flex items-center justify-between">
+        <div className="shrink-0 px-4 py-2 text-sm bg-warn/10 border-b border-warn/50 text-warn flex items-center justify-between">
           <span>⏰ Less than a minute left — your work will auto-submit at the deadline.</span>
           <button className="btn-ghost" onClick={() => setWarnLast60(false)}>Dismiss</button>
         </div>
@@ -1178,7 +1254,7 @@ export default function Solve() {
 
       {/* Exam session ended by the server: block further work on it. */}
       {sessionLost && (
-        <div className="fixed inset-0 z-[60] bg-black/80 grid place-items-center p-6">
+        <Dialog label="Your exam session has ended" className="z-[60] bg-black/80 grid place-items-center p-6">
           <div className="card max-w-md text-center space-y-4">
             <h1 className="text-lg font-semibold">Your exam session has ended</h1>
             <p className="text-sm text-vs-mute">
@@ -1191,13 +1267,13 @@ export default function Solve() {
             </p>
             <button className="btn" onClick={() => window.location.reload()}>Reload</button>
           </div>
-        </div>
+        </Dialog>
       )}
 
       {/* The server refused the autosave: say so plainly and offer the fix. The
           work is kept on this computer and restored by the reload. */}
       {saveStatus === 'refused' && !sessionLost && !autoSubmitted && (
-        <div className="shrink-0 px-4 py-2 text-sm flex items-center justify-between gap-4 bg-amber-900/40 border-b border-amber-700 text-amber-200">
+        <div className="shrink-0 px-4 py-2 text-sm flex items-center justify-between gap-4 bg-warn/15 border-b border-warn/50 text-warn">
           <span>
             ⚠ Your latest work could not be saved to the server. It is safe on this computer.
             Press <b>Reload</b> to reconnect; your work comes back after the reload.
@@ -1210,7 +1286,7 @@ export default function Solve() {
       {/* The login expired and could not be renewed: say so plainly instead of
           leaving the student on "Offline". Work is kept on this computer. */}
       {saveStatus === 'signedout' && !sessionLost && !autoSubmitted && (
-        <div className="shrink-0 px-4 py-2 text-sm flex items-center justify-between gap-4 bg-amber-900/40 border-b border-amber-700 text-amber-200">
+        <div className="shrink-0 px-4 py-2 text-sm flex items-center justify-between gap-4 bg-warn/15 border-b border-warn/50 text-warn">
           <span>
             ⚠ Your login expired, so your latest work is not on the server yet. It is safe on this computer.
             Press <b>Sign in again</b>, then open this exam again; your work comes back.
@@ -1224,16 +1300,19 @@ export default function Solve() {
       {autoSubmitted && (
         <div className={`shrink-0 px-4 py-2 text-sm flex items-start justify-between gap-4
           ${autoSubmitted === 'ok'
-            ? 'bg-emerald-900/30 border-b border-emerald-700 text-emerald-200'
-            : 'bg-red-900/30 border-b border-red-700 text-red-200'}`}>
+            ? 'bg-ok/10 border-b border-ok/50 text-ok'
+            : 'bg-bad/10 border-b border-bad/50 text-bad'}`}>
           <div className="flex-1 min-w-0">
             {autoSubmitted === 'ok' ? (
               <span>⏱ Time's up — your work was auto-submitted.{inSafeExamBrowser() && ' Safe Exam Browser will close in a few seconds.'}</span>
             ) : (
               <>
-                <div>⏱ Time's up — auto-submit failed. Your draft is saved locally.</div>
+                <div>
+                  ⏱ Time's up — auto-submit failed. Your work is safe on this computer, and the version last saved to
+                  the server is submitted for you a minute after the deadline. Tell your invigilator.
+                </div>
                 {autoSubmitError && (
-                  <div className="mt-1 text-xs font-mono text-red-300/90 break-all">
+                  <div className="mt-1 text-xs font-mono text-bad break-all">
                     Server said: {autoSubmitError}
                   </div>
                 )}
@@ -1258,7 +1337,7 @@ export default function Solve() {
         {/* Sidebar: problem + assets + files */}
         {sidebarOpen && !previewFull && (
         <aside
-          className="shrink-0 border-r border-vs-border bg-vs-sidebar flex flex-col min-h-0"
+          className="shrink-0 border-r border-vs-border bg-vs-sidebar flex flex-col min-h-0 max-lg:max-w-[28vw] max-md:absolute max-md:inset-y-0 max-md:left-0 max-md:z-30 max-md:max-w-[85vw]"
           style={{ width: sidebarW }}
         >
           <div className="shrink-0 border-b border-vs-border">
@@ -1420,6 +1499,7 @@ export default function Solve() {
         {sidebarOpen && !previewFull && (
           <div
             onPointerDown={e => startDrag(e, 'left', () => sidebarW, setSidebarW, 220, 560)}
+            {...resizeKeys('left', 'Sidebar width', sidebarW, setSidebarW, 220, 560)}
             className="w-1 cursor-col-resize bg-transparent hover:bg-vs-accent/60 transition-colors"
             title="Drag to resize"
           />
@@ -1489,6 +1569,7 @@ export default function Solve() {
         {previewOpen && !previewFull && (
           <div
             onPointerDown={e => startDrag(e, 'right', () => previewW, setPreviewW, 240, 1200)}
+            {...resizeKeys('right', 'Preview width', previewW, setPreviewW, 240, 1200)}
             className="w-1 cursor-col-resize bg-transparent hover:bg-vs-accent/60 transition-colors"
             title="Drag to resize"
           />
@@ -1499,7 +1580,7 @@ export default function Solve() {
           <section
             className={previewFull
               ? "fixed inset-0 z-40 bg-white flex flex-col"
-              : "border-l border-vs-border flex flex-col min-w-0 shrink-0"}
+              : "border-l border-vs-border flex flex-col min-w-0 shrink-0 max-lg:max-w-[40vw] max-md:absolute max-md:inset-0 max-md:z-30 max-md:max-w-none max-md:!w-full max-md:bg-vs-bg"}
             style={previewFull ? undefined : { width: previewW }}
           >
             <div className="h-8 shrink-0 border-b border-vs-border bg-vs-sidebar flex items-center justify-between px-2 text-xs text-vs-mute">
@@ -1521,8 +1602,8 @@ export default function Solve() {
             </div>
             <div className="flex-1 min-h-0">
               {assignment.project.project_type === 'react'
-                ? <Suspense fallback={<div className="p-4 text-vs-mute text-sm">Loading preview…</div>}><ReactPreview files={files} assets={assets} approvedFrom={approvedPackagesFrom} /></Suspense>
-                : <Preview files={files} assets={assets} />}
+                ? <Suspense fallback={<div className="p-4 text-vs-mute text-sm">Loading preview…</div>}><ErrorBoundary part="The preview"><ReactPreview files={files} assets={assets} approvedFrom={approvedPackagesFrom} /></ErrorBoundary></Suspense>
+                : <ErrorBoundary part="The preview"><Preview files={files} assets={assets} /></ErrorBoundary>}
             </div>
           </section>
         )}
@@ -1531,12 +1612,11 @@ export default function Solve() {
 
       {/* Expected output modal */}
       {expectedOpen && assignment.project.expected_output_url && (
-        <div
-          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-6"
-          onClick={() => setExpectedOpen(false)}
+        <Dialog
+          label="Expected output" onClose={() => setExpectedOpen(false)}
+          className="z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-6"
         >
           <div
-            onClick={e => e.stopPropagation()}
             className="w-full max-w-5xl max-h-[90vh] bg-vs-sidebar border border-vs-border rounded-lg shadow-2xl flex flex-col"
           >
             <header className="flex items-center justify-between px-6 py-3 border-b border-vs-border">
@@ -1587,7 +1667,7 @@ export default function Solve() {
               />
             </div>
           </div>
-        </div>
+        </Dialog>
       )}
 
       {/* Reference reader modal */}
@@ -1599,12 +1679,11 @@ export default function Solve() {
           : (adminRef || '')
         if (!combinedRef) return null
         return (
-          <div
-            className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-6"
-            onClick={() => setReferenceOpen(false)}
+          <Dialog
+            label="Reference" onClose={() => setReferenceOpen(false)}
+            className="z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-6"
           >
             <div
-              onClick={e => e.stopPropagation()}
               className="w-full max-w-3xl max-h-[85vh] bg-vs-sidebar border border-vs-border rounded-lg shadow-2xl flex flex-col"
             >
               <header className="flex items-center justify-between px-6 py-3 border-b border-vs-border">
@@ -1624,18 +1703,17 @@ export default function Solve() {
                 <Markdown source={combinedRef} className="prose-md-lg" />
               </div>
             </div>
-          </div>
+          </Dialog>
         )
       })()}
 
       {/* Problem reader modal */}
       {problemOpen && (
-        <div
-          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-6"
-          onClick={() => setProblemOpen(false)}
+        <Dialog
+          label="Problem statement" onClose={() => setProblemOpen(false)}
+          className="z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-6"
         >
           <div
-            onClick={e => e.stopPropagation()}
             className="w-full max-w-3xl max-h-[85vh] bg-vs-sidebar border border-vs-border rounded-lg shadow-2xl flex flex-col"
           >
             <header className="flex items-center justify-between px-6 py-3 border-b border-vs-border">
@@ -1657,7 +1735,7 @@ export default function Solve() {
                 : <div className="text-vs-mute">No description provided.</div>}
             </div>
           </div>
-        </div>
+        </Dialog>
       )}
     </div>
   )

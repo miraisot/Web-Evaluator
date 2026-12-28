@@ -190,9 +190,9 @@ function blockedReasons(s: IntegritySummary): string[] {
 }
 
 export const RISK_BADGE: Record<RiskLevel, { label: string; cls: string }> = {
-  flagged:   { label: 'Flagged',     cls: 'bg-red-500/10 text-red-300 border-red-500/40' },
-  review:    { label: 'Review',      cls: 'bg-amber-500/10 text-amber-300 border-amber-500/40' },
-  clean:     { label: 'Clean',       cls: 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30' },
+  flagged:   { label: 'Flagged',     cls: 'bg-bad/10 text-bad border-bad/40' },
+  review:    { label: 'Review',      cls: 'bg-warn/10 text-warn border-warn/40' },
+  clean:     { label: 'Clean',       cls: 'bg-ok/10 text-ok border-ok/30' },
   untracked: { label: 'Not tracked', cls: 'border-vs-border text-vs-mute' },
 }
 

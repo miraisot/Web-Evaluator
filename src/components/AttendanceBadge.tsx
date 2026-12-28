@@ -5,9 +5,9 @@ import type { MyAttendance } from '../lib/types'
 // (my_exam_attendance); only Present submissions are counted.
 
 const STYLE: Record<MyAttendance, { icon: string; short: string; cls: string }> = {
-  present:  { icon: '🟢', short: 'Present: counted',          cls: 'border-emerald-600/60 bg-emerald-900/30 text-emerald-200' },
-  unmarked: { icon: '🟡', short: 'Attendance not marked yet', cls: 'border-amber-600/60 bg-amber-900/30 text-amber-200' },
-  absent:   { icon: '🔴', short: 'Marked absent: not counted', cls: 'border-red-600/60 bg-red-900/30 text-red-200' },
+  present:  { icon: '🟢', short: 'Present: counted',          cls: 'border-ok/50 bg-ok/10 text-ok' },
+  unmarked: { icon: '🟡', short: 'Attendance not marked yet', cls: 'border-warn/50 bg-warn/10 text-warn' },
+  absent:   { icon: '🔴', short: 'Marked absent: not counted', cls: 'border-bad/50 bg-bad/10 text-bad' },
 }
 
 export function attendanceSentence(s: MyAttendance): string {

@@ -2,25 +2,81 @@
 @tailwind components;
 @tailwind utilities;
 
+/* Design tokens: every colour of the site, as "red green blue". Tailwind's
+   names for them are in tailwind.config.js. Mirai School of Technology palette
+   (miraisot.com): deep navy surfaces with the brand's blue -> teal accent.
+   Text is at least 4.5:1 against every surface, most of it 7:1, so it stays
+   readable on a phone in sunlight. */
+:root {
+  color-scheme: dark;
+  --c-bg: 6 10 36;        --c-sidebar: 11 17 48;   --c-panel: 20 27 64;
+  --c-border: 37 46 92;   --c-line: 98 111 168;
+  --c-text: 219 225 243;  --c-mute: 163 172 208;
+  --c-accent: 88 176 236; --c-fill: 21 103 156;
+  --c-navy: 2 5 35;       --c-blue: 25 76 209;     --c-teal: 5 117 133;
+  --c-ok: 110 231 183;    --c-warn: 252 211 77;    --c-bad: 252 165 165;
+  --c-info: 125 211 252;  --c-quiz: 196 181 253;
+}
+/* The "more contrast" setting of Windows, macOS, Android and iOS. */
+@media (prefers-contrast: more) {
+  :root {
+    --c-bg: 0 0 0;            --c-sidebar: 5 8 24;    --c-panel: 14 19 46;
+    --c-border: 98 111 168;   --c-line: 163 172 208;
+    --c-text: 255 255 255;    --c-mute: 208 214 236;  --c-accent: 143 208 255;
+  }
+}
+
 html, body, #root { height: 100%; }
+
+/* Where the keyboard is. Shown for Tab, not for mouse clicks. */
+a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible,
+textarea:focus-visible, summary:focus-visible, [tabindex="0"]:focus-visible {
+  outline: 2px solid rgb(var(--c-accent)); outline-offset: 2px;
+}
+main:focus, .monaco-editor textarea:focus-visible, .monaco-editor .native-edit-context:focus-visible { outline: none; }
+.skip-link { @apply fixed left-2 top-2 z-[100] rounded bg-vs-fill px-3 py-2 text-sm text-white; transform: translateY(-200%); }
+.skip-link:focus { transform: none; }
+
+/* People who ask their device for less motion get none. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: .01ms !important; animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important; scroll-behavior: auto !important;
+  }
+}
 
 /* Mirai brand bar: navy header with the blue -> teal hairline used on miraisot.com */
 .brand-header { @apply bg-mirai-navy border-b border-vs-border relative; }
 .brand-header::after { content: ''; @apply absolute left-0 right-0 -bottom-px h-px bg-gradient-to-r from-mirai-blue to-mirai-teal; }
-body { background: #060a24; color: #d5dbf0; }
+body { @apply bg-vs-bg text-vs-text; }
 
 /* Thin VS Code-ish scrollbars */
 *::-webkit-scrollbar { width: 10px; height: 10px; }
-*::-webkit-scrollbar-thumb { background: #2a3463; border-radius: 4px; }
-*::-webkit-scrollbar-thumb:hover { background: #3a4680; }
+*::-webkit-scrollbar-thumb { background: rgb(var(--c-border)); border-radius: 4px; }
+*::-webkit-scrollbar-thumb:hover { background: rgb(var(--c-line)); }
 
 input, select, textarea, button { font-family: inherit; }
 
-.btn        { @apply px-3 py-1.5 rounded bg-vs-accent bg-gradient-to-r from-mirai-blue to-mirai-teal text-white text-sm font-medium hover:opacity-90 disabled:opacity-50; }
-.btn-ghost  { @apply px-3 py-1.5 rounded text-sm hover:bg-vs-panel text-vs-text border border-vs-border; }
-.input      { @apply bg-vs-panel border border-vs-border rounded px-2 py-1 text-sm text-vs-text focus:outline-none focus:border-vs-accent w-full; }
+.btn        { @apply px-3 py-1.5 rounded bg-vs-accent bg-gradient-to-r from-mirai-blue to-mirai-teal text-white text-sm font-medium hover:brightness-110 disabled:opacity-50; }
+.btn-ghost  { @apply px-3 py-1.5 rounded text-sm hover:bg-vs-panel text-vs-text border border-vs-line; }
+.btn-ghost.text-bad  { color: rgb(var(--c-bad)); }
+.btn-ghost.text-warn { color: rgb(var(--c-warn)); }
+/* The answer to a press comes at once, before the server's. */
+.btn:active:enabled, .btn-ghost:active:enabled, a.btn:active, a.btn-ghost:active { transform: scale(.97); filter: brightness(.85); }
+.input      { @apply bg-vs-panel border border-vs-line rounded px-2 py-1 text-sm text-vs-text focus:border-vs-accent w-full; }
+.input::placeholder { @apply text-vs-mute; }
+.input[aria-invalid="true"] { @apply border-bad; }
 .label      { @apply block text-xs text-vs-mute mb-1 uppercase tracking-wide; }
 .card       { @apply bg-vs-sidebar border border-vs-border rounded p-4; }
+
+/* Loading placeholders and view changes. */
+.skeleton   { @apply rounded bg-vs-border/60; }
+@media (prefers-reduced-motion: no-preference) {
+  .skeleton { animation: skeleton-pulse 1.4s ease-in-out infinite; }
+  .fade-in  { animation: fade-in 160ms ease-out; }
+}
+@keyframes skeleton-pulse { 50% { opacity: .45; } }
+@keyframes fade-in { from { opacity: 0; } }
 
 /* Minimal typography for rendered markdown (we don't ship @tailwindcss/typography) */
 .prose-md             { @apply text-sm leading-relaxed text-vs-text break-words; }

@@ -46,8 +46,8 @@ export function projectTypeLabel(t: ProjectType | undefined | null): string {
 }
 /** Tailwind classes for the small type pill shown next to project titles. */
 export function projectTypePill(t: ProjectType | undefined | null): string {
-  return t === 'react' ? 'bg-cyan-900/40 text-cyan-200'
-    : t === 'quiz' ? 'bg-violet-900/40 text-violet-200'
+  return t === 'react' ? 'bg-info/15 text-info'
+    : t === 'quiz' ? 'bg-quiz/15 text-quiz'
     : 'bg-vs-panel text-vs-mute'
 }
 

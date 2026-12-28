@@ -47,13 +47,13 @@ export default function FileTree({
           </button>
           <span className="shrink-0 flex gap-1 pr-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 text-xs text-vs-mute">
             {onAddFile && (
-              <button className="hover:text-vs-text" onClick={() => onAddFile(sub.path)} title={`New file in ${sub.path}`}>+ file</button>
+              <button className="hover:text-vs-text" onClick={() => onAddFile(sub.path)} title={`New file in ${sub.path}`} aria-label={`New file in ${sub.path}`}>+ file</button>
             )}
             {onAddFolder && (
-              <button className="hover:text-vs-text" onClick={() => onAddFolder(sub.path)} title={`New folder in ${sub.path}`}>+ folder</button>
+              <button className="hover:text-vs-text" onClick={() => onAddFolder(sub.path)} title={`New folder in ${sub.path}`} aria-label={`New folder in ${sub.path}`}>+ folder</button>
             )}
             {onDeleteFolder && (
-              <button className="hover:text-red-400" onClick={() => onDeleteFolder(sub.path)} title={`Delete ${sub.path}`}>×</button>
+              <button className="hover:text-bad" onClick={() => onDeleteFolder(sub.path)} title={`Delete ${sub.path}`} aria-label={`Delete ${sub.path}`}>×</button>
             )}
           </span>
         </li>,
@@ -73,14 +73,14 @@ export default function FileTree({
             <button
               onClick={() => onRenameFile(path)}
               className="shrink-0 opacity-0 group-hover:opacity-100 focus:opacity-100 text-xs text-vs-mute hover:text-vs-text px-1"
-              title={`Rename ${path}`}
+              title={`Rename ${path}`} aria-label={`Rename ${path}`}
             >✎</button>
           )}
           {onDeleteFile && (
             <button
               onClick={() => onDeleteFile(path)}
-              className="shrink-0 opacity-0 group-hover:opacity-100 focus:opacity-100 text-xs text-vs-mute hover:text-red-400 px-1"
-              title={`Delete ${path}`}
+              className="shrink-0 opacity-0 group-hover:opacity-100 focus:opacity-100 text-xs text-vs-mute hover:text-bad px-1"
+              title={`Delete ${path}`} aria-label={`Delete ${path}`}
             >×</button>
           )}
         </li>,

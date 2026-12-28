@@ -1,0 +1,34 @@
+name: Site watch
+
+# Every 15 minutes: does the live site work, does its database answer, and are
+# errors piling up? GitHub emails when a run fails. (GitHub may start a run some
+# minutes late, and pauses the schedule after 60 days without a commit.)
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency: site-watch
+
+jobs:
+  watch:
+    if: github.repository == 'miraisot/Web-Evaluator'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node scripts/health-check.mjs https://web-evaluator.vercel.app
+      # Rings a phone (README, "Phone alert"). Does nothing until the
+      # repository secret ALERT_URL is set.
+      - if: failure()
+        env:
+          ALERT_URL: ${{ secrets.ALERT_URL }}
+        run: |
+          [ -z "$ALERT_URL" ] || curl -fsS --max-time 20 --retry 3 -H "Priority: urgent" -H "Title: Mirai Evaluation has a problem" \
+            -d "The site check failed. Details: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" "$ALERT_URL" > /dev/null

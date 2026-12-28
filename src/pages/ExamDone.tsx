@@ -13,9 +13,9 @@ export default function ExamDone() {
         <h1 className="text-lg font-semibold">Exam finished</h1>
         <p className="text-sm text-vs-mute">Your work has been submitted.</p>
         {stuckInSeb ? (
-          <div className="rounded border border-amber-500/40 bg-amber-500/10 p-3 text-sm text-amber-200 space-y-1">
+          <div className="rounded border border-warn/40 bg-warn/10 p-3 text-sm text-warn space-y-1">
             <p className="font-semibold">Raise your hand: the invigilator will close Safe Exam Browser.</p>
-            <p className="text-xs text-amber-200/80">Stay in your seat. Your work is already saved.</p>
+            <p className="text-xs text-warn">Stay in your seat. Your work is already saved.</p>
           </div>
         ) : (
           <p className="text-sm text-vs-mute">You can close this window.</p>

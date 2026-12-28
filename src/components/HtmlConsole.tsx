@@ -95,7 +95,8 @@ window.addEventListener('error',function(e){
 });
 // A blocked blob (src/lib/scriptLines.ts): run the code inside the page instead.
 window.__previewInline=function(el){
-  var code=parent.__previewCode&&parent.__previewCode(el.src),f=el.getAttribute('data-src');
+  // The site is one step further up: the page sits inside preview.html.
+  var get=parent.__previewCode||parent.parent.__previewCode,code=get&&get(el.src),f=el.getAttribute('data-src');
   if(code==null)return;
   try{new Function(code)}catch(x){
     var first=1;try{new Function('@')}catch(y){first=y.line||1}
@@ -117,10 +118,10 @@ const PREVIEW_MIN_H = 120
 
 const LEVEL_STYLE: Record<ConsoleLevel, string> = {
   log: 'text-vs-text',
-  info: 'text-sky-300',
+  info: 'text-info',
   debug: 'text-vs-mute',
-  warn: 'text-amber-200 bg-amber-900/20',
-  error: 'text-red-300 bg-red-900/25',
+  warn: 'text-warn bg-warn/10',
+  error: 'text-bad bg-bad/10',
 }
 
 /**
@@ -212,7 +213,7 @@ export default function HtmlConsole({
           <span>{open ? '▾' : '▸'}</span>
           <span className="uppercase tracking-wide">Console</span>
           {errors > 0 ? (
-            <span className="px-1.5 rounded bg-red-900/60 text-red-200">
+            <span className="px-1.5 rounded bg-bad/15 text-bad">
               {errors} error{errors === 1 ? '' : 's'}
             </span>
           ) : total > 0 ? (

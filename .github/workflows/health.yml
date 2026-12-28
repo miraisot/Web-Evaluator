@@ -1,0 +1,21 @@
+name: Health check after deploy
+
+# Vercel reports each deployment to GitHub; check the live site after a
+# production one. A red run means: open Vercel and press Instant Rollback.
+on:
+  deployment_status:
+
+permissions:
+  contents: read
+
+jobs:
+  health:
+    if: github.event.deployment_status.state == 'success' && startsWith(github.event.deployment_status.environment, 'Production')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node scripts/health-check.mjs https://web-evaluator.vercel.app

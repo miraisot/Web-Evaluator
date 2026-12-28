@@ -5,6 +5,9 @@
 //   data.sql      every row of the public tables plus auth users/identities,
 //                 as upserts in foreign-key order. Running it puts those rows
 //                 back to their dumped values; rows created later are kept.
+//                 Triggers are off while it runs, so restoring a submission
+//                 does not grade it or record its history a second time.
+//                 tests/backup.test.ts restores one into an empty database.
 //   security.sql  the live RLS settings, policies, functions and triggers, to
 //                 compare with supabase/schema.sql (db:apply would overwrite
 //                 any policy edited by hand in the dashboard) or restore them.
@@ -22,10 +25,12 @@ import { pathToFileURL } from 'node:url'
 const SCHEMAS = ['public']
 const EXTRA_TABLES = ['auth.users', 'auth.identities']
 const POLICY_SCHEMAS = ['public', 'storage']
+// Rows per reply: one reply with a whole table can get the connection dropped.
+const BATCH = 1000
 
 const ident = s => '"' + s.replace(/"/g, '""') + '"'
 
-export async function dumpDatabase(db, { label }) {
+export async function dumpDatabase(db, { label, onTable = () => {} }) {
   await db.query('begin isolation level repeatable read read only')
   try {
     // Every type, function and table name in the output comes out fully
@@ -40,12 +45,15 @@ export async function dumpDatabase(db, { label }) {
       '-- this file. Rows are upserted by primary key.',
       '',
       'begin;',
+      'set local session_replication_role = replica;',
     ]
     const counts = []
     for (const t of tables) {
       const n = await dumpTable(db, t, data)
       counts.push({ table: `${t.schema}.${t.name}`, rows: n })
+      onTable(counts.at(-1))
     }
+    data.push('', '-- Continue numbering after the restored rows', ...await identityResets(db, tables))
     data.push('', 'commit;', '')
 
     const security = await dumpSecurity(db, tables, label)
@@ -90,6 +98,22 @@ async function listTablesInDependencyOrder(db) {
   return ordered
 }
 
+// Rows are restored with their old ids, which does not move the counters that
+// hand out new ones: without this the next insert would reuse an id and fail.
+async function identityResets(db, tables) {
+  const { rows } = await db.query(
+    `select a.attrelid::int8::text as oid, a.attname as name
+       from pg_catalog.pg_attribute a
+      where a.attidentity <> '' and a.attrelid::int8::text = any($1::text[])`,
+    [tables.map(t => t.oid)],
+  )
+  return rows.map(c => {
+    const t = tables.find(x => x.oid === c.oid)
+    const table = `${ident(t.schema)}.${ident(t.name)}`
+    return `select pg_catalog.setval(pg_catalog.pg_get_serial_sequence('${table}', '${c.name}'), coalesce(max(${ident(c.name)}), 0) + 1, false) from ${table};`
+  })
+}
+
 async function dumpTable(db, t, out) {
   const { rows: cols } = await db.query(
     `select a.attname as name,
@@ -111,8 +135,6 @@ async function dumpTable(db, t, out) {
   // Postgres quotes every value itself, so any type round-trips exactly.
   const select = insertable.map((c, i) => `pg_catalog.quote_nullable(${ident(c.name)}::text) as c${i}`).join(', ')
   const order = pk.length ? ` order by ${pk.map(ident).join(', ')}` : ''
-  const { rows } = await db.query(`select ${select} from ${table}${order}`)
-
   const columnList = insertable.map(c => ident(c.name)).join(', ')
   const overriding = insertable.some(c => c.identity_always) ? ' overriding system value' : ''
   const nonKey = insertable.filter(c => !c.pk)
@@ -122,12 +144,21 @@ async function dumpTable(db, t, out) {
       ? ` on conflict (${pk.map(ident).join(', ')}) do update set ${nonKey.map(c => `${ident(c.name)} = excluded.${ident(c.name)}`).join(', ')}`
       : ` on conflict (${pk.map(ident).join(', ')}) do nothing`
 
-  out.push('', `-- ${t.schema}.${t.name}: ${rows.length} row(s)`)
-  for (const r of rows) {
-    const values = insertable.map((c, i) => `${r[`c${i}`]}::${c.type}`).join(', ')
-    out.push(`insert into ${table} (${columnList})${overriding} values (${values})${onConflict};`)
+  const heading = out.push('', '') - 1
+  let count = 0
+  await db.query(`declare dump_rows no scroll cursor for select ${select} from ${table}${order}`)
+  for (;;) {
+    const { rows } = await db.query(`fetch ${BATCH} from dump_rows`)
+    for (const r of rows) {
+      const values = insertable.map((c, i) => `${r[`c${i}`]}::${c.type}`).join(', ')
+      out.push(`insert into ${table} (${columnList})${overriding} values (${values})${onConflict};`)
+    }
+    count += rows.length
+    if (rows.length < BATCH) break
   }
-  return rows.length
+  await db.query('close dump_rows')
+  out[heading] = `-- ${t.schema}.${t.name}: ${count} row(s)`
+  return count
 }
 
 async function dumpSecurity(db, tables, label) {
@@ -190,12 +221,17 @@ async function dumpSecurity(db, tables, label) {
 async function main() {
   const { connectToAppDatabase } = await import('./lib/db-env.mjs')
   const { client, appRef } = await connectToAppDatabase()
+  // A dropped connection also fails the running query, which reports it below.
+  client.on('error', () => {})
   const takenAt = new Date().toISOString()
   const label = `project ${appRef ?? '(unknown)'}, taken ${takenAt}`
 
   let result
   try {
-    result = await dumpDatabase(client, { label })
+    result = await dumpDatabase(client, {
+      label,
+      onTable: c => console.log(`  ${String(c.rows).padStart(6)}  ${c.table}`),
+    })
   } catch (e) {
     console.error(`\n✖ Dump failed: ${e.message}\nNothing was written.`)
     await client.end()
@@ -209,7 +245,6 @@ async function main() {
   writeFileSync(`${dir}/data.sql`, result.dataSql, { mode: 0o600 })
   writeFileSync(`${dir}/security.sql`, result.securitySql, { mode: 0o600 })
 
-  for (const c of result.counts) console.log(`  ${String(c.rows).padStart(6)}  ${c.table}`)
   console.log(`\nSaved to ${dir}/ (data.sql, security.sql).`)
   console.log('It contains user emails and password hashes: keep it private.')
 }

@@ -8,6 +8,7 @@
 // Project Settings → Database → SSL Configuration, to verify the server.
 
 import { existsSync, readFileSync } from 'node:fs'
+import { parseEnv } from 'node:util'
 import pg from 'pg'
 
 export function fail(msg) {
@@ -15,10 +16,38 @@ export function fail(msg) {
   process.exit(1)
 }
 
+const KEYS = ['VITE_APP_ENV', 'VITE_SUPABASE_URL', 'VITE_SUPABASE_ANON_KEY', 'SUPABASE_DB_URL', 'SUPABASE_DB_CA']
+const projectOf = env => [
+  env.VITE_SUPABASE_URL?.match(/^https:\/\/([a-z0-9]+)\.supabase\.co/)?.[1],
+  env.SUPABASE_DB_URL?.match(/postgres\.([a-z0-9]+):|@db\.([a-z0-9]+)\./)?.slice(1).find(Boolean),
+].filter(Boolean)
+
+/** Reads .env.staging, and throws if it could lead to the live project. */
+export function stagingEnv(stagingText, liveText) {
+  const staging = parseEnv(stagingText)
+  if (staging.VITE_APP_ENV !== 'staging') throw new Error('.env.staging must contain VITE_APP_ENV=staging.')
+  if (!staging.SUPABASE_DB_URL || !staging.VITE_SUPABASE_URL) throw new Error('.env.staging needs both VITE_SUPABASE_URL and SUPABASE_DB_URL.')
+  const live = projectOf(parseEnv(liveText))
+  if (projectOf(staging).some(ref => live.includes(ref))) throw new Error('.env.staging points at the same project as .env: that is the live one.')
+  return staging
+}
+
+function useStaging() {
+  if (!existsSync('.env.staging')) fail('No .env.staging yet: copy .env.staging.example (see README, "Staging").')
+  try {
+    const env = stagingEnv(readFileSync('.env.staging', 'utf8'), existsSync('.env') ? readFileSync('.env', 'utf8') : '')
+    // Replaces values already set in the terminal, so nothing live is left over.
+    for (const k of KEYS) { if (env[k]) process.env[k] = env[k]; else delete process.env[k] }
+  } catch (e) { fail(e.message) }
+  console.log('STAGING')
+}
+
 // Connects to the database of the project the app itself uses
-// (VITE_SUPABASE_URL), and refuses to connect anywhere else.
+// (VITE_SUPABASE_URL), and refuses to connect anywhere else. With --staging it
+// uses .env.staging instead of .env, and refuses the live project.
 export async function connectToAppDatabase() {
-  if (existsSync('.env')) process.loadEnvFile('.env')
+  if (process.argv.includes('--staging')) useStaging()
+  else if (existsSync('.env')) process.loadEnvFile('.env')
 
   const url = process.env.SUPABASE_DB_URL
   if (!url) {
