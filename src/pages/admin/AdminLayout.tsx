@@ -9,7 +9,7 @@ import { SkeletonList } from '../../components/ListStates'
 import ThemeToggle from '../../components/ThemeToggle'
 
 const tab = ({ isActive }: { isActive: boolean }) =>
-  `px-3 py-1.5 rounded text-sm whitespace-nowrap ${isActive ? 'bg-vs-panel text-vs-text' : 'text-vs-mute hover:text-vs-text'}`
+  `px-3 xl:px-2.5 py-1.5 rounded text-sm whitespace-nowrap ${isActive ? 'bg-vs-panel text-vs-text' : 'text-vs-mute hover:text-vs-text'}`
 
 const LATER_KEY = 'web-eval:two-factor-later'
 
@@ -26,10 +26,12 @@ export default function AdminLayout() {
   return (
     <div className="min-h-screen">
       <SkipLink />
-      <header className="brand-header px-4 py-3 flex flex-wrap items-center justify-between gap-x-6 gap-y-2">
-        <div className="contents lg:flex lg:items-center lg:gap-6">
+      <header className="brand-header px-4 py-3 flex flex-wrap items-center justify-between gap-x-2 sm:gap-x-6 gap-y-2">
+        {/* Narrower than xl the pages get a line of their own, so the switch and
+            Sign out always stay at the top right. */}
+        <div className="contents xl:flex xl:items-center xl:gap-5">
           <BrandLogo label="Mirai Evaluation · Admin" />
-          <nav className="order-last lg:order-none w-full lg:w-auto flex items-center gap-1 overflow-x-auto">
+          <nav className="order-last xl:order-none w-full xl:w-auto flex items-center gap-1 overflow-x-auto">
             <NavLink to="/admin/projects" className={({ isActive }) => tab({ isActive: isActive || pathname.startsWith('/admin/exams/') })}>Projects</NavLink>
             <NavLink to="/admin/assignments" className={tab}>Assigned tests</NavLink>
             <NavLink to="/admin/submissions" className={tab}>Submissions</NavLink>
@@ -38,8 +40,8 @@ export default function AdminLayout() {
             <NavLink to="/admin/system" className={tab}>System</NavLink>
           </nav>
         </div>
-        <div className="flex items-center gap-3 text-sm">
-          <span className="hidden xl:inline text-vs-mute">{profile?.email}</span>
+        <div className="ml-auto flex items-center gap-2 sm:gap-3 text-sm">
+          <span className="hidden 2xl:inline max-w-[14rem] truncate text-vs-mute" title={profile?.email}>{profile?.email}</span>
           <ThemeToggle />
           <button className="btn-ghost" onClick={signOut}>Sign out</button>
         </div>

@@ -1,5 +1,5 @@
 import { useLayoutEffect, useSyncExternalStore } from 'react'
-import { setTheme, useTheme } from '../lib/theme'
+import { getTheme, setTheme, useTheme } from '../lib/theme'
 
 // The light / dark switch. A page with a bar at the top has it there, next to
 // Sign out; every other page (login, camera check, messages) gets it in the
@@ -24,7 +24,7 @@ function Switch() {
   const tip = light ? 'Switch to dark mode' : 'Switch to light mode'
   return (
     <button type="button" role="switch" aria-checked={light} aria-label="Light mode" title={tip}
-      onClick={() => setTheme(light ? 'dark' : 'light')}
+      onClick={() => setTheme(getTheme() === 'light' ? 'dark' : 'light')}
       className="relative shrink-0 inline-flex h-7 w-14 items-center justify-between rounded-full border border-vs-line bg-vs-panel px-[7.5px] text-vs-mute transition-colors hover:border-vs-accent hover:text-vs-text">
       <span className={`absolute left-0.5 top-0.5 h-[22px] w-[25px] rounded-full bg-gradient-to-r from-mirai-blue to-mirai-teal shadow transition-transform duration-200 ${light ? '' : 'translate-x-[25px]'}`} />
       <span className={`relative ${light ? 'text-white' : ''}`}><Sun /></span>
