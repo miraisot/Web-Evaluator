@@ -6,6 +6,7 @@ import ErrorBoundary from '../../components/ErrorBoundary'
 import GradingBar from '../../components/GradingBar'
 import SkipLink from '../../components/SkipLink'
 import { SkeletonList } from '../../components/ListStates'
+import ThemeToggle from '../../components/ThemeToggle'
 
 const tab = ({ isActive }: { isActive: boolean }) =>
   `px-3 py-1.5 rounded text-sm whitespace-nowrap ${isActive ? 'bg-vs-panel text-vs-text' : 'text-vs-mute hover:text-vs-text'}`
@@ -39,6 +40,7 @@ export default function AdminLayout() {
         </div>
         <div className="flex items-center gap-3 text-sm">
           <span className="hidden xl:inline text-vs-mute">{profile?.email}</span>
+          <ThemeToggle />
           <button className="btn-ghost" onClick={signOut}>Sign out</button>
         </div>
       </header>

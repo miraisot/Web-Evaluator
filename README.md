@@ -134,6 +134,8 @@ apply.
 - **Failed grading** (Admin → System): every AI grading is written down before it
   starts and removed when it succeeds. What fails, or is cut off when a server
   stops, waits there with its reason and a *Try again* button.
+- Light and dark: the switch in the top bar (`src/lib/theme.ts`), kept on the device; dark until
+  someone chooses. All colours of both are at the top of `src/index.css`.
 - Only the site's own scripts run (Content-Security-Policy). A student's page runs
   inside `public/preview.html`, which has looser rules of its own.
 - The database refuses work over 5 MB, and project files over 25 MB or of a type

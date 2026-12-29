@@ -14,7 +14,7 @@ function show<T>(draw: (done: (v: T) => void) => ReactNode): Promise<T> {
   })
 }
 
-const LAYER = 'z-[80] bg-black/70 backdrop-blur-sm grid place-items-center p-6'
+const LAYER = 'z-[80] bg-vs-shade/70 backdrop-blur-sm grid place-items-center p-6'
 
 export function askConfirm({ title, text, ok, danger }: { title: string; text?: ReactNode; ok: string; danger?: boolean }): Promise<boolean> {
   return show<boolean>(done => (

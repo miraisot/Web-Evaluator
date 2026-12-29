@@ -6,6 +6,7 @@ import { supabaseConfigured } from './lib/supabase'
 import Toaster from './components/Toaster'
 import ScrollMemory from './components/ScrollMemory'
 import Login from './pages/Login'
+import { CornerThemeToggle } from './components/ThemeToggle'
 const TwoFactorPrompt = lazy(() => import('./components/TwoFactor').then(m => ({ default: m.TwoFactorPrompt })))
 const NewPasswordForm = lazy(() => import('./components/NewPasswordForm'))
 const ResetPassword = lazy(() => import('./pages/ResetPassword'))
@@ -108,8 +109,9 @@ export default function App() {
       </Routes>
       </Suspense>
       <Toaster />
+      <CornerThemeToggle />
       {import.meta.env.VITE_APP_ENV === 'staging' && (
-        <div className="fixed z-[90] top-0 left-1/2 -translate-x-1/2 rounded-b bg-warn px-3 py-0.5 text-xs font-bold text-black pointer-events-none">STAGING: practice data</div>
+        <div className="fixed z-[90] top-0 left-1/2 -translate-x-1/2 rounded-b bg-warn px-3 py-0.5 text-xs font-bold text-vs-bg pointer-events-none">STAGING: practice data</div>
       )}
     </AuthProvider>
   )

@@ -6,25 +6,72 @@
    names for them are in tailwind.config.js. Mirai School of Technology palette
    (miraisot.com): deep navy surfaces with the brand's blue -> teal accent.
    Text is at least 4.5:1 against every surface, most of it 7:1, so it stays
-   readable on a phone in sunlight. */
-:root {
+   readable on a phone in sunlight.
+   Two sets: dark (the usual one) and light, chosen with the switch in the top
+   bar (src/lib/theme.ts). A colour changed in one needs a look at the other;
+   tests/look.test.ts checks both. */
+:root, [data-theme="dark"] {
   color-scheme: dark;
   --c-bg: 6 10 36;        --c-sidebar: 11 17 48;   --c-panel: 20 27 64;
   --c-border: 37 46 92;   --c-line: 98 111 168;
-  --c-text: 219 225 243;  --c-mute: 163 172 208;
+  --c-text: 219 225 243;  --c-mute: 163 172 208;  --c-strong: 255 255 255;
   --c-accent: 88 176 236; --c-fill: 21 103 156;
   --c-navy: 2 5 35;       --c-blue: 25 76 209;     --c-teal: 5 117 133;
   --c-ok: 110 231 183;    --c-warn: 252 211 77;    --c-bad: 252 165 165;
   --c-info: 125 211 252;  --c-quiz: 196 181 253;
+  --c-shade: 0 0 0;
+}
+[data-theme="light"] {
+  color-scheme: light;
+  --c-bg: 242 245 251;    --c-sidebar: 255 255 255; --c-panel: 232 237 247;
+  --c-border: 205 213 231; --c-line: 118 130 168;
+  --c-text: 22 31 60;     --c-mute: 72 83 118;     --c-strong: 2 5 35;
+  --c-accent: 12 86 148;  --c-fill: 21 103 156;
+  --c-navy: 255 255 255;  --c-blue: 25 76 209;     --c-teal: 5 117 133;
+  --c-ok: 4 96 66;        --c-warn: 122 64 6;      --c-bad: 160 18 30;
+  --c-info: 3 86 132;     --c-quiz: 96 44 190;
+  --c-shade: 200 209 230;
 }
 /* The "more contrast" setting of Windows, macOS, Android and iOS. */
 @media (prefers-contrast: more) {
-  :root {
+  :root, [data-theme="dark"] {
     --c-bg: 0 0 0;            --c-sidebar: 5 8 24;    --c-panel: 14 19 46;
     --c-border: 98 111 168;   --c-line: 163 172 208;
     --c-text: 255 255 255;    --c-mute: 208 214 236;  --c-accent: 143 208 255;
   }
+  [data-theme="light"] {
+    --c-bg: 255 255 255;      --c-sidebar: 255 255 255; --c-panel: 240 243 250;
+    --c-border: 118 130 168;  --c-line: 72 83 118;
+    --c-text: 0 0 0;          --c-mute: 40 49 82;     --c-accent: 6 64 116;
+  }
 }
+
+/* The logo in the colours of the theme (src/components/Logo.tsx). */
+[data-theme="light"] .only-dark, :root:not([data-theme="light"]) .only-light { display: none; }
+
+/* The switch fades the colours themselves, so everything on the page changes
+   together and the page can be used meanwhile. (The browser's own page fade,
+   startViewTransition, lost presses while it ran.) To fade, the browser has to
+   know that they are numbers; one that doesn't changes them at once. */
+@property --c-bg { syntax: '<number>+'; inherits: true; initial-value: 0 0 0; }
+@property --c-sidebar { syntax: '<number>+'; inherits: true; initial-value: 0 0 0; }
+@property --c-panel { syntax: '<number>+'; inherits: true; initial-value: 0 0 0; }
+@property --c-border { syntax: '<number>+'; inherits: true; initial-value: 0 0 0; }
+@property --c-line { syntax: '<number>+'; inherits: true; initial-value: 0 0 0; }
+@property --c-text { syntax: '<number>+'; inherits: true; initial-value: 0 0 0; }
+@property --c-mute { syntax: '<number>+'; inherits: true; initial-value: 0 0 0; }
+@property --c-strong { syntax: '<number>+'; inherits: true; initial-value: 0 0 0; }
+@property --c-accent { syntax: '<number>+'; inherits: true; initial-value: 0 0 0; }
+@property --c-navy { syntax: '<number>+'; inherits: true; initial-value: 0 0 0; }
+@property --c-ok { syntax: '<number>+'; inherits: true; initial-value: 0 0 0; }
+@property --c-warn { syntax: '<number>+'; inherits: true; initial-value: 0 0 0; }
+@property --c-bad { syntax: '<number>+'; inherits: true; initial-value: 0 0 0; }
+@property --c-info { syntax: '<number>+'; inherits: true; initial-value: 0 0 0; }
+@property --c-quiz { syntax: '<number>+'; inherits: true; initial-value: 0 0 0; }
+@property --c-shade { syntax: '<number>+'; inherits: true; initial-value: 0 0 0; }
+:root { transition: 200ms ease-out; transition-property: --c-bg, --c-sidebar, --c-panel, --c-border, --c-line, --c-text, --c-mute,
+    --c-strong, --c-accent, --c-navy, --c-ok, --c-warn, --c-bad, --c-info, --c-quiz,
+    --c-shade; }
 
 html, body, #root { height: 100%; }
 
@@ -45,7 +92,7 @@ main:focus, .monaco-editor textarea:focus-visible, .monaco-editor .native-edit-c
   }
 }
 
-/* Mirai brand bar: navy header with the blue -> teal hairline used on miraisot.com */
+/* Mirai brand bar: navy (white in light mode) header with the blue -> teal hairline used on miraisot.com */
 .brand-header { @apply bg-mirai-navy border-b border-vs-border relative; }
 .brand-header::after { content: ''; @apply absolute left-0 right-0 -bottom-px h-px bg-gradient-to-r from-mirai-blue to-mirai-teal; }
 body { @apply bg-vs-bg text-vs-text; }
@@ -80,8 +127,8 @@ input, select, textarea, button { font-family: inherit; }
 
 /* Minimal typography for rendered markdown (we don't ship @tailwindcss/typography) */
 .prose-md             { @apply text-sm leading-relaxed text-vs-text break-words; }
-.prose-md h1          { @apply text-base font-semibold mt-3 mb-1.5 text-white; }
-.prose-md h2          { @apply text-sm font-semibold mt-3 mb-1.5 text-white uppercase tracking-wide; }
+.prose-md h1          { @apply text-base font-semibold mt-3 mb-1.5 text-vs-strong; }
+.prose-md h2          { @apply text-sm font-semibold mt-3 mb-1.5 text-vs-strong uppercase tracking-wide; }
 .prose-md h3          { @apply text-sm font-semibold mt-2 mb-1 text-vs-text; }
 .prose-md p           { @apply my-1.5; }
 .prose-md ul          { @apply list-disc pl-5 my-1.5 space-y-0.5; }
@@ -97,15 +144,15 @@ input, select, textarea, button { font-family: inherit; }
 .prose-md table       { @apply border-collapse my-2 text-xs w-full; }
 .prose-md th, .prose-md td { @apply border border-vs-border px-2 py-1 text-left; }
 .prose-md th          { @apply bg-vs-panel; }
-.prose-md strong      { @apply font-semibold text-white; }
+.prose-md strong      { @apply font-semibold text-vs-strong; }
 .prose-md input[type="checkbox"] { @apply mr-1.5 align-middle; }
 
 /* Larger variant, for the question next to the editor */
 .prose-md-lg > :first-child { margin-top: 0; }
 .prose-md-lg             { @apply text-[15px] leading-[1.75] text-vs-text; }
-.prose-md-lg h1          { @apply text-2xl font-bold mt-6 mb-3 text-white; }
-.prose-md-lg h2          { @apply text-xl font-semibold mt-6 mb-3 text-white; }
-.prose-md-lg h3          { @apply text-lg font-semibold mt-4 mb-2 text-white; }
+.prose-md-lg h1          { @apply text-2xl font-bold mt-6 mb-3 text-vs-strong; }
+.prose-md-lg h2          { @apply text-xl font-semibold mt-6 mb-3 text-vs-strong; }
+.prose-md-lg h3          { @apply text-lg font-semibold mt-4 mb-2 text-vs-strong; }
 .prose-md-lg p           { @apply my-3; }
 .prose-md-lg ul          { @apply list-disc pl-6 my-3 space-y-1.5; }
 .prose-md-lg ol          { @apply list-decimal pl-6 my-3 space-y-1.5; }
@@ -118,8 +165,8 @@ input, select, textarea, button { font-family: inherit; }
 .prose-md-lg img         { @apply max-w-full rounded-lg my-4 shadow-md; }
 .prose-md-lg table       { @apply border-collapse my-4 w-full; }
 .prose-md-lg th, .prose-md-lg td { @apply border border-vs-border px-3 py-2 text-left; }
-.prose-md-lg th          { @apply bg-vs-panel text-white; }
-.prose-md-lg strong      { @apply font-semibold text-white; }
+.prose-md-lg th          { @apply bg-vs-panel text-vs-strong; }
+.prose-md-lg strong      { @apply font-semibold text-vs-strong; }
 
 /* Exam lockdown: hide external links (e.g. "MDN Reference") in Monaco hover
    tooltips. Monaco renders them as <a data-href="https://…">. */

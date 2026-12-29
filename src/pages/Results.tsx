@@ -13,6 +13,7 @@ import { attendanceModeOf, juEndSemRubric } from '../lib/types'
 import { myAttendance } from '../lib/examGate'
 import { setLabel, type MyQuestion } from '../lib/exams'
 import { withRetry } from '../lib/retry'
+import ThemeToggle from '../components/ThemeToggle'
 
 // Student's own result for one assignment, or for all questions of one exam. Read-only: this page only reads
 // rows the student could already read (their submission and its grade) and
@@ -100,7 +101,10 @@ export default function Results() {
       <SkipLink />
       <header className="brand-header px-4 py-3 flex flex-wrap items-center justify-between gap-2">
         <BrandLogo />
-        <Link className="btn-ghost" to="/" state={BACK}>← Back to assignments</Link>
+        <div className="flex items-center gap-3">
+          <ThemeToggle />
+          <Link className="btn-ghost" to="/" state={BACK}>← Back to assignments</Link>
+        </div>
       </header>
       <main id="main" tabIndex={-1} className="max-w-3xl mx-auto p-4 sm:p-6 space-y-4">
         {states.length === 0 && <SkeletonList rows={3} />}
@@ -142,7 +146,7 @@ function ExamTotal({ title, states }: { title: string; states: State[] }) {
     <div className="card space-y-1">
       <h1 className="text-lg font-semibold">{title}</h1>
       {graded.length > 0 && (
-        <div className="text-3xl font-semibold text-white">{fmt(sum('total'))}<span className="text-vs-mute text-xl"> / {fmt(sum('max_total'))}</span></div>
+        <div className="text-3xl font-semibold text-vs-strong">{fmt(sum('total'))}<span className="text-vs-mute text-xl"> / {fmt(sum('max_total'))}</span></div>
       )}
       <div className="text-xs text-vs-mute">
         {graded.length} of {states.length} questions graded{open > 0 && '. The total may still change.'}
@@ -178,7 +182,7 @@ function ResultView({ row, submittedAt, files, ev }: { row: Row; submittedAt: st
         <h1 className="text-lg font-semibold">{row.project?.title ?? 'Result'}</h1>
         <div className="text-xs text-vs-mute">Submitted on {new Date(submittedAt).toLocaleString()}</div>
         <div className="flex items-baseline gap-3 pt-1">
-          <div className="text-3xl font-semibold text-white">{fmt(ev.total)}<span className="text-vs-mute text-xl"> / {fmt(ev.max_total)}</span></div>
+          <div className="text-3xl font-semibold text-vs-strong">{fmt(ev.total)}<span className="text-vs-mute text-xl"> / {fmt(ev.max_total)}</span></div>
           {pct != null && <div className="text-sm text-vs-mute">{pct}%</div>}
         </div>
         {(ev.pending_manual ?? 0) > 0 && (
@@ -246,7 +250,7 @@ function ResultView({ row, submittedAt, files, ev }: { row: Row; submittedAt: st
             <div key={k} className="border-b border-vs-border last:border-0 pb-2 last:pb-0">
               <div className="flex justify-between text-sm">
                 <span>{label}</span>
-                <span className="text-white">{fmt(Number(scores[k]) || 0)}{max != null && ` / ${max}`}</span>
+                <span className="text-vs-strong">{fmt(Number(scores[k]) || 0)}{max != null && ` / ${max}`}</span>
               </div>
               {notes[k]?.trim() && <div className="text-xs text-vs-mute mt-1 whitespace-pre-wrap">{notes[k]}</div>}
             </div>

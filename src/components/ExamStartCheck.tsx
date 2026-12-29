@@ -166,7 +166,7 @@ export default function ExamStartCheck({ assignmentId, studentId, title, proctor
         ) : proctoring.enabled ? (
           <div className="space-y-3">
             <h2 className="text-sm font-semibold">Camera check</h2>
-            <div className="relative w-full max-w-md mx-auto aspect-[4/3] bg-black rounded overflow-hidden">
+            <div className="relative w-full max-w-md mx-auto aspect-[4/3] bg-vs-panel rounded overflow-hidden">
               <video ref={videoRef} muted playsInline className="w-full h-full object-cover -scale-x-100" />
             </div>
             {camError

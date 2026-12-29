@@ -14,6 +14,8 @@ export default {
           border: c('border'), // hairlines and boxes
           line: c('line'),     // the edge of something to type in or press
           text: c('text'), mute: c('mute'),
+          strong: c('strong'), // headings and big numbers; white only goes on a filled button
+          shade: c('shade'),   // over the page, behind a window
           accent: c('accent'), // links and highlights on the dark surfaces
           fill: c('fill'),     // a chosen button, with white text on it
         },

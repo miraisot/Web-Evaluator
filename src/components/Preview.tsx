@@ -209,7 +209,7 @@ export default function Preview({ files, assets, isolated = false, view, onConso
       />
       {view === 'console' && <div className="absolute inset-0"><ConsoleList entries={entries} /></div>}
       {alerts.length > 0 && (
-        <div className="absolute inset-0 bg-black/40 flex justify-center items-start p-4" role="alertdialog" aria-label="Message from your page">
+        <div className="absolute inset-0 bg-vs-shade/60 flex justify-center items-start p-4" role="alertdialog" aria-label="Message from your page">
           <div className="card fade-in w-full max-w-sm !rounded-xl space-y-3 shadow-2xl">
             <div className="text-xs text-vs-mute">Your page says</div>
             <div className="text-sm whitespace-pre-wrap break-words max-h-40 overflow-auto">{alerts[0]}</div>

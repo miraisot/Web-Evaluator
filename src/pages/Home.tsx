@@ -12,6 +12,7 @@ import AttendanceBadge from '../components/AttendanceBadge'
 import { myAttendance } from '../lib/examGate'
 import { setLabel, sittings, type MyQuestion } from '../lib/exams'
 import type { Assignment, MyAttendance, Project } from '../lib/types'
+import ThemeToggle from '../components/ThemeToggle'
 
 // project is null until the assignment opens: the database hides it so the
 // problem can't be read early.
@@ -153,6 +154,7 @@ export default function Home() {
         <div className="flex items-center gap-3 text-sm">
           <span className="hidden md:inline text-vs-mute">{profile?.email}</span>
           {profile?.role === 'admin' && <Link className="btn-ghost" to="/admin">Admin</Link>}
+          <ThemeToggle />
           <button className="btn-ghost" onClick={signOut}>Sign out</button>
         </div>
       </header>

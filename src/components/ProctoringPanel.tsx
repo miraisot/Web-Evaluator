@@ -84,7 +84,7 @@ export default forwardRef<ProctoringPanelHandle, {
 
   return (
     <>
-      <div className="fixed bottom-3 left-3 z-40 w-36 rounded overflow-hidden border border-vs-border bg-black shadow-lg" title="Camera proctoring: only you should be in view">
+      <div className="fixed bottom-3 left-3 z-40 w-36 rounded overflow-hidden border border-vs-border bg-vs-panel shadow-lg" title="Camera proctoring: only you should be in view">
         <video ref={videoRef} muted playsInline className="w-full aspect-[4/3] object-cover -scale-x-100" />
         <div className="flex items-center gap-1 px-1.5 py-0.5 text-[10px] bg-vs-panel">
           <span className={`inline-block h-1.5 w-1.5 rounded-full ${camera === 'on' ? 'bg-ok' : 'bg-bad'}`} />
@@ -99,7 +99,7 @@ export default forwardRef<ProctoringPanelHandle, {
       )}
 
       {camera === 'off' && (
-        <Dialog label="Your camera is off" className="z-[70] bg-black/90 grid place-items-center p-6">
+        <Dialog label="Your camera is off" className="z-[70] bg-vs-shade/90 grid place-items-center p-6">
           <div className="card max-w-md text-center space-y-3">
             <div className="text-4xl">📷</div>
             <h1 className="text-lg font-semibold">Your camera is off</h1>

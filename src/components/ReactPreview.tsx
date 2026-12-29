@@ -5,6 +5,7 @@ import {
   SandpackConsole,
   useSandpack,
 } from '@codesandbox/sandpack-react'
+import { useTheme } from '../lib/theme'
 import type { FileMap, ProjectAsset } from '../lib/types'
 import type { ConsoleState, PreviewView } from './Preview'
 
@@ -141,11 +142,13 @@ export default function ReactPreview({
   }), [entry])
 
   const wrapperRef = useRef<HTMLDivElement>(null)
+  const theme = useTheme()
 
   return (
     <SandpackProvider
       key={restart + JSON.stringify(Object.keys(sandpackFiles).sort())}
       template="react"
+      theme={theme}
       files={sandpackFiles}
       customSetup={customSetup}
       options={SANDPACK_OPTIONS}

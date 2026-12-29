@@ -4,6 +4,7 @@ import { supabase } from '../lib/supabase'
 import { useAuth } from '../lib/auth'
 import Field, { focusFirstError, isEmail } from '../components/Field'
 import { CAMPUSES, SECTIONS, SEMESTERS, sectionLabel } from '../lib/types'
+import Logo from '../components/Logo'
 
 type Mode = 'signin' | 'signup' | 'forgot'
 
@@ -202,7 +203,7 @@ export default function Login() {
       <form onSubmit={submit} noValidate className="card w-full max-w-md space-y-3 relative overflow-hidden">
         <div className="absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-mirai-blue to-mirai-teal" aria-hidden />
         <div className="flex flex-col items-center gap-2 pt-2 pb-1">
-          <img src="/mirai-logo.svg" alt="Mirai School of Technology" className="h-8 w-auto" />
+          <Logo alt="Mirai School of Technology" height={32} />
           <div className="text-xs uppercase tracking-[0.2em] text-vs-mute">Mirai Evaluation</div>
         </div>
         <h1 className="text-lg font-semibold text-center">

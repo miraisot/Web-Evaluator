@@ -39,7 +39,7 @@ function Question({ onDone, title = 'How should Gemini grade?', notes = [], star
   }
 
   return (
-    <Dialog label={title} onClose={() => onDone(null)} className="z-[80] bg-black/70 grid place-items-center p-6">
+    <Dialog label={title} onClose={() => onDone(null)} className="z-[80] bg-vs-shade/70 grid place-items-center p-6">
       <div className="card w-full max-w-lg space-y-3">
         <h3 className="font-semibold">{title}</h3>
         {notes.length > 0 && <ul className="list-disc pl-5 space-y-1 text-sm">{notes.map(n => <li key={n}>{n}</li>)}</ul>}

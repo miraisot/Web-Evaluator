@@ -1,5 +1,6 @@
 import { loader, type Monaco } from '@monaco-editor/react'
 import type { editor as MonacoEditorNS, languages as MonacoLanguages, Position } from 'monaco-editor'
+import type { Theme } from './theme'
 import { registerLinkedTags } from './typingHelp'
 
 // Editor setup shared by every Monaco instance in the app.
@@ -131,13 +132,21 @@ const IGNORED = [
 ]
 
 /** The editor in the colours of the site (the --c-… variables of index.css). */
-export const EDITOR_THEME = 'mirai'
-function defineTheme(monaco: Monaco) {
-  const css = getComputedStyle(document.documentElement)
+export const EDITOR_THEME = { dark: 'mirai', light: 'mirai-light' } as const
+// VS Code's own light colours, a little darker where they were hard to read.
+const LIGHT_CODE = [
+  { token: 'attribute.name', foreground: 'b01818' }, { token: 'number', foreground: '0b6e4f' },
+  { token: 'type', foreground: '1d6478' }, { token: 'comment', foreground: '007000' },
+]
+function defineTheme(monaco: Monaco, theme: Theme) {
+  // Both sets are defined at the start, also the one the page is not using.
+  const probe = document.body.appendChild(document.createElement('i'))
+  probe.dataset.theme = theme
+  const css = getComputedStyle(probe)
   const c = (name: string, alpha = '') => '#' + css.getPropertyValue(`--c-${name}`).trim().split(/\s+/)
     .map(v => Number(v).toString(16).padStart(2, '0')).join('') + alpha
-  monaco.editor.defineTheme(EDITOR_THEME, {
-    base: 'vs-dark', inherit: true, rules: [],
+  monaco.editor.defineTheme(EDITOR_THEME[theme], {
+    base: theme === 'light' ? 'vs' : 'vs-dark', inherit: true, rules: theme === 'light' ? LIGHT_CODE : [],
     colors: {
       'editor.background': c('bg'), 'editorGutter.background': c('bg'),
       'editorLineNumber.foreground': c('line'), 'editorLineNumber.activeForeground': c('text'),
@@ -146,12 +155,14 @@ function defineTheme(monaco: Monaco) {
       'editorIndentGuide.background1': c('border', '80'), 'scrollbarSlider.background': c('border', 'b0'),
     },
   })
+  probe.remove()
 }
 
 export function configureMonaco(monaco: Monaco) {
   if (configured) return
   configured = true
-  defineTheme(monaco)
+  defineTheme(monaco, 'dark')
+  defineTheme(monaco, 'light')
   // The CDN fallback copy keeps suggestions off everywhere: the switch is only
   // known to work with the bundled editor.
   const gated = bundleLoaded

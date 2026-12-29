@@ -1,4 +1,5 @@
 // The Content-Security-Policy lives in vercel.json, far from the code it has to fit.
+import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { expect, it } from 'vitest'
 
@@ -15,6 +16,14 @@ it('every page but the preview frame only runs the site\'s own scripts', () => {
   }
   expect(csp('/preview.html')).toEqual(["frame-ancestors 'self'"])
   expect(new RegExp(`^${rewrites[0].source}$`).test('/preview.html')).toBe(false)
+})
+
+it('allows the one line in index.html that sets the theme', () => {
+  const inline = [...readFileSync('index.html', 'utf8').matchAll(/<script>([^]*?)<\/script>/g)].map(m => m[1])
+  expect(inline).toHaveLength(1)
+  expect(inline[0]).not.toContain('\n') // line endings differ between computers
+  expect(inline[0]).toContain(readFileSync('src/lib/theme.ts', 'utf8').match(/THEME_KEY = '([^']+)'/)![1])
+  expect(csp('/')[0]).toContain(`'sha256-${createHash('sha256').update(inline[0]).digest('base64')}'`)
 })
 
 it('allows exactly the editor version that is installed', () => {

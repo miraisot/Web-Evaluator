@@ -5,6 +5,9 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Mirai Evaluation · Mirai School of Technology</title>
     <meta name="theme-color" content="#020523" />
+    <!-- The chosen theme, before anything is drawn (src/lib/theme.ts). vercel.json allows
+         exactly this line by its hash: tests/headers.test.ts gives the new one after a change. -->
+    <script>try{if(localStorage.getItem('web-eval:theme')==='light')document.documentElement.dataset.theme='light'}catch(e){}</script>
     <link rel="icon" type="image/svg+xml" href="/mirai-icon.svg" />
   </head>
   <body class="bg-vs-bg text-vs-text">

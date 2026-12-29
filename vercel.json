@@ -25,7 +25,7 @@
     {
       "source": "/((?!preview\\.html).*)",
       "headers": [
-        { "key": "Content-Security-Policy", "value": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' https://cdn.jsdelivr.net/npm/monaco-editor@0.55.1/; style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net/npm/monaco-editor@0.55.1/; font-src 'self' data: https://cdn.jsdelivr.net/npm/monaco-editor@0.55.1/; img-src 'self' data: blob: https:; media-src 'self' blob:; connect-src 'self' https://*.supabase.co wss://*.supabase.co https://storage.googleapis.com/mediapipe-models/; worker-src 'self' blob:; frame-src 'self' https://*.codesandbox.io; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'" }
+        { "key": "Content-Security-Policy", "value": "default-src 'self'; script-src 'self' 'sha256-/Q7aHCO68qb4UKlZwjXFEmGCXJALn8zX7feALGw5ZoA=' 'wasm-unsafe-eval' https://cdn.jsdelivr.net/npm/monaco-editor@0.55.1/; style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net/npm/monaco-editor@0.55.1/; font-src 'self' data: https://cdn.jsdelivr.net/npm/monaco-editor@0.55.1/; img-src 'self' data: blob: https:; media-src 'self' blob:; connect-src 'self' https://*.supabase.co wss://*.supabase.co https://storage.googleapis.com/mediapipe-models/; worker-src 'self' blob:; frame-src 'self' https://*.codesandbox.io; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'" }
       ]
     },
     {

@@ -526,7 +526,7 @@ export default function CodeWorkspace({
       {expectedOpen && project.expected_output_url && (
         <Dialog
           label="Expected output" onClose={() => setExpectedOpen(false)}
-          className="z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-6"
+          className="z-50 bg-vs-shade/80 backdrop-blur-sm flex items-center justify-center p-6"
         >
           <div
             className="w-full max-w-5xl max-h-[90vh] bg-vs-sidebar border border-vs-border rounded-lg shadow-2xl flex flex-col"

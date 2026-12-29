@@ -432,7 +432,7 @@ function EditDialog({ rows, sebConfigs, hasDuringColumn, busy, onClose, onSave }
   }
 
   return (
-    <Dialog label="Edit times and rules" onClose={onClose} className="z-50 bg-black/70 grid place-items-center p-4 overflow-y-auto">
+    <Dialog label="Edit times and rules" onClose={onClose} className="z-50 bg-vs-shade/70 grid place-items-center p-4 overflow-y-auto">
       <div className="card w-full max-w-lg space-y-4">
         <div>
           <h3 className="font-semibold">Edit times and rules</h3>

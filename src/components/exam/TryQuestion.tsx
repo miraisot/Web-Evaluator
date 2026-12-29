@@ -3,6 +3,7 @@ import { defaultCodeFiles, nextRun, withAllThree, type CodeRun } from '../../lib
 import type { FileMap, Project, ProjectAsset } from '../../lib/types'
 import { allowsCodeSuggestions } from '../../lib/types'
 import CodeWorkspace, { RunButton } from './CodeWorkspace'
+import ThemeToggle from '../ThemeToggle'
 
 /** What students get, for the teacher who is writing the question. Nothing is saved. */
 export default function TryQuestion({ project, assets, onClose }: { project: Project; assets: ProjectAsset[]; onClose: () => void }) {
@@ -24,7 +25,7 @@ export default function TryQuestion({ project, assets, onClose }: { project: Pro
           <div className="text-xs text-vs-mute truncate">As students see it. Nothing you type here is saved.</div>
         </div>
         <RunButton onRun={go} />
-        <div className="flex justify-end"><button className="btn-ghost" onClick={onClose}>Back to editing</button></div>
+        <div className="flex items-center justify-end gap-3"><ThemeToggle /><button className="btn-ghost" onClick={onClose}>Back to editing</button></div>
       </header>
       <CodeWorkspace project={project} assets={assets} files={files} setFiles={setFiles} folders={folders} setFolders={setFolders}
         run={run} onRun={go} suggestions={allowsCodeSuggestions(project.title)} />

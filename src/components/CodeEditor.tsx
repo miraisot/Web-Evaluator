@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import Editor, { type OnMount } from '@monaco-editor/react'
 import { configureMonaco, EDITOR_THEME, ensureBundledMonaco, installJsxComment, setCodeSuggestions } from '../lib/monacoSetup'
+import { useTheme } from '../lib/theme'
 import { installTypingHelp } from '../lib/typingHelp'
 
 const langForFile = (name: string) => {
@@ -32,6 +33,7 @@ export default function CodeEditor({
   /** Code suggestions while typing. Off unless the project allows them. */
   suggestions?: boolean
 }) {
+  const theme = useTheme()
   const [ready, setReady] = useState(false)
   useEffect(() => {
     let alive = true
@@ -72,7 +74,7 @@ export default function CodeEditor({
   return (
     <Editor
       height="100%"
-      theme={EDITOR_THEME}
+      theme={EDITOR_THEME[theme]}
       language={language ?? langForFile(file)}
       path={file}
       value={value}

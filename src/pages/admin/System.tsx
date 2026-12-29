@@ -159,7 +159,7 @@ function Flags() {
             <div className="text-xs text-vs-mute">{f.description}</div>
           </div>
           <button type="button" role="switch" aria-checked={f.enabled} aria-labelledby={`flag-${f.key}`} onClick={() => void flip(f)}
-            className={`shrink-0 w-12 h-6 rounded-full p-0.5 transition-colors ${f.enabled ? 'bg-mirai-teal' : 'bg-vs-border'}`}>
+            className={`shrink-0 w-12 h-6 rounded-full p-0.5 transition-colors ${f.enabled ? 'bg-mirai-teal' : 'bg-vs-line'}`}>
             <span className={`block w-5 h-5 rounded-full bg-white transition-transform ${f.enabled ? 'translate-x-6' : ''}`} />
           </button>
         </div>

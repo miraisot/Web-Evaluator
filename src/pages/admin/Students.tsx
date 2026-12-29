@@ -114,7 +114,7 @@ function ResetDialog({ student, onClose }: { student: Student; onClose: () => vo
   // While it is running, or while the password is on screen, a stray click
   // outside must not close the window.
   return (
-    <Dialog label="Reset password" onClose={busy || password ? undefined : onClose} className="z-50 bg-black/70 grid place-items-center p-4">
+    <Dialog label="Reset password" onClose={busy || password ? undefined : onClose} className="z-50 bg-vs-shade/70 grid place-items-center p-4">
       <div className="card w-full max-w-md space-y-4">
         <div>
           <h2 className="font-semibold">{password ? 'Temporary password' : 'Reset password?'}</h2>

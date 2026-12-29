@@ -27,6 +27,8 @@ import type { Assignment, FileMap, MyAttendance, Project, ProjectAsset, ProjectT
 import { allowsCodeSuggestions, attendanceModeOf, isExamTest } from '../lib/types'
 import { setLabel, type MyQuestion } from '../lib/exams'
 import AttendanceBadge, { attendanceSentence } from '../components/AttendanceBadge'
+import Logo from '../components/Logo'
+import ThemeToggle from '../components/ThemeToggle'
 
 type AssignmentRow = Assignment & { project: Project }
 /** What the student has written for one question. */
@@ -901,7 +903,7 @@ export default function Solve() {
         />
       )}
       {awayNotice !== null && trackingOn && (
-        <Dialog label="You left the exam window" className="z-[65] bg-black/70 grid place-items-center p-6">
+        <Dialog label="You left the exam window" className="z-[65] bg-vs-shade/70 grid place-items-center p-6">
           <div className="card max-w-md text-center space-y-3">
             <h1 className="text-lg font-semibold">You left the exam window</h1>
             <p className="text-sm text-vs-mute">
@@ -921,7 +923,7 @@ export default function Solve() {
       <header className="brand-header shrink-0 px-3 py-2 grid grid-cols-[1fr_auto] lg:grid-cols-[1fr_auto_1fr] items-center gap-x-4 gap-y-2 text-sm">
         <div className="flex items-center gap-3 min-w-0">
           <Link to="/" className="shrink-0 flex items-center gap-2 text-vs-mute hover:text-vs-text" aria-label="Back to my assignments" title="Back to my assignments">
-            <span aria-hidden="true">←</span><img src="/mirai-icon.svg" alt="" className="h-7 w-7 rounded" />
+            <span aria-hidden="true">←</span><Logo kind="icon" height={28} className="rounded" />
           </Link>
           <div className="min-w-0">
             <div className="font-medium truncate">{title}</div>
@@ -979,6 +981,7 @@ export default function Solve() {
               : saveStatus === 'signedout' ? '⚠ Login expired: sign in again'
               : '· Autosave on'}
           </button>
+          <ThemeToggle />
           <div className={`shrink-0 rounded-lg border px-3 py-1 text-right leading-tight ${remaining === 'Time up' || hurry === 'last' ? 'border-bad/60 bg-bad/10 text-bad' : hurry === 'soon' ? 'border-warn/60 bg-warn/10 text-warn' : 'border-vs-border bg-vs-panel text-vs-text'}`}>
             <div className="text-[10px] text-vs-mute">Time left</div>
             <div className="font-mono tabular-nums font-medium">{remaining}</div>
@@ -1010,7 +1013,7 @@ export default function Solve() {
 
       {/* Exam session ended by the server: block further work on it. */}
       {sessionLost && (
-        <Dialog label="Your exam session has ended" className="z-[60] bg-black/80 grid place-items-center p-6">
+        <Dialog label="Your exam session has ended" className="z-[60] bg-vs-shade/80 grid place-items-center p-6">
           <div className="card max-w-md text-center space-y-4">
             <h1 className="text-lg font-semibold">Your exam session has ended</h1>
             <p className="text-sm text-vs-mute">

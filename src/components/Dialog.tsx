@@ -1,13 +1,13 @@
 import { ReactNode, useEffect, useRef } from 'react'
 
-// The dark layer over the page with a message or a window in it. The keyboard
+// The layer over the page with a message or a window in it. The keyboard
 // stays inside it (nothing behind it can be reached), Escape closes it when it
 // may be closed, and the focus goes back to where it was.
 
 const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex="0"]'
 const open: HTMLElement[] = [] // the last one is on top
 
-export default function Dialog({ label, onClose, className = 'z-50 bg-black/80 grid place-items-center p-6', children }: {
+export default function Dialog({ label, onClose, className = 'z-50 bg-vs-shade/80 grid place-items-center p-6', children }: {
   label: string
   /** Leave it out for a message that must not be dismissed. */
   onClose?: () => void
